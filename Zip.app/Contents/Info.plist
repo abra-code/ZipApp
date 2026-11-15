@@ -46,7 +46,6 @@
 			<key>CFBundleURLSchemes</key>
 			<array>
 				<string>zip</string>
-				<string>actionui-window</string>
 			</array>
 		</dict>
 	</array>
