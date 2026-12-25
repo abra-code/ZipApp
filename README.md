@@ -70,7 +70,7 @@ The bundled binary and the embedded Python runtime are not committed to the repo
 
 ## Architecture
 
-Zip is an OMC 5.1 applet. The OMC framework handles the app lifecycle, the document window, file/folder dialogs, drag-and-drop, and sheets (password prompt, encryption). The UI is defined declaratively in ActionUI JSON, and command routing is declared in `Contents/Resources/Command.json`. All business logic runs as Python 3 scripts in `Contents/Resources/Scripts/`, with shared helpers in `lib_zip.py` and archive operations centralized in `ziptool.py` (which runs the `archive` helper).
+Zip is a Command Workshop (formerly OMC) 6 applet. The Command Engine handles the app lifecycle, the document window, file/folder dialogs, drag-and-drop, and sheets (password prompt, encryption). The UI is defined declaratively in ActionUI JSON, and command routing is declared in `Contents/Resources/Command.json`. All business logic runs as Python 3 scripts in `Contents/Resources/Scripts/`, with shared helpers in `lib_zip.py` and archive operations centralized in `ziptool.py` (which runs the `archive` helper).
 
 ---
 
