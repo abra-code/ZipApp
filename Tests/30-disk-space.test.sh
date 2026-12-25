@@ -40,7 +40,7 @@ tight="$(make_source_tree Tight)"
 omc_object "$tight"
 omc_run Zip.main
 check_status "the handler succeeded"       0
-check "the user was asked"                 "1" "$(alerts_mention 'too full for macOS')"
+check "the user was asked"                 "1" "$(alerts_mention "too full for $system_label")"
 check "the numbers were shown"             "1" "$(alerts_mention 'Free space now')"
 # The document exists and is empty: new_archive made the working copy, and the
 # refusal came before anything was put in it.
@@ -60,7 +60,7 @@ anyway="$(make_source_tree Anyway)"
 omc_object "$anyway"
 omc_run Zip.main
 check_status "the handler succeeded"       0
-check "it still asked first"               "1"   "$(alerts_mention 'too full for macOS')"
+check "it still asked first"               "1"   "$(alerts_mention "too full for $system_label")"
 # The retry runs the add again with the check off. This is the check that the
 # override is a real second run and not a message the applet shows before
 # giving up anyway.

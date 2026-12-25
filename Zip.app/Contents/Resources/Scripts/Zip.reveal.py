@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
-"""Zip.reveal - reveal the last-extracted file or folder in Finder.
+"""Zip.reveal - reveal the last-extracted file or folder in Finder, or in the
+file manager on Linux.
 
-Hooked to the extraction toast's "Show in Finder" button; the path was stashed in
+Hooked to the extraction toast's button (REVEAL_TITLE); the path was stashed in
 PB_EX_LAST by do_extract.
 """
 import os
@@ -12,6 +13,6 @@ from lib_zip import *
 
 path = pb_get(PB_EX_LAST)
 if path and os.path.exists(path):
-    subprocess.run(["/usr/bin/open", "-R", path], capture_output=True)
+    reveal(path)
 else:
     set_status("The extracted item is no longer there.")

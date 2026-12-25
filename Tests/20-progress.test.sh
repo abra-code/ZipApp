@@ -179,10 +179,20 @@ check_status "the handler succeeded"       0
 # previous selection for the whole two seconds, beside the new row's name and
 # size in the inspector. The write carries no argument, which is what the
 # trailing-space match below is.
-check "the pane was cleared first"         "1" "$(ui_calls "\b$ID_PREVIEW. *$")"
+if [ "$IS_LINUX" = "yes" ]; then
+    # Shown and hidden by kind there: hidden once by the clear, then shown
+    check "the pane was cleared first"     "1" "$(ui_calls "\b$ID_PREVIEW_TEXT.omc_hide")"
+else
+    check "the pane was cleared first"     "1" "$(ui_calls "\b$ID_PREVIEW. *$")"
+fi
 check "the busy indicator was raised"      "1" "$(ui_calls "\b$ID_PREVIEW_BUSY.omc_show")"
 check "and lowered again afterwards"       "0" "$(ui_visible $ID_PREVIEW_BUSY)"
-previewed="$(ui_value $ID_PREVIEW)"
+if [ "$IS_LINUX" = "yes" ]; then
+    check "the text is shown"              "top level" "$(ui_value $ID_PREVIEW_TEXT)"
+    check "in the text view"               "1" "$(ui_visible $ID_PREVIEW_TEXT)"
+fi
+previewed="$(previewed_file)"
+check "no other user can read it"          "drwx------" "$(/bin/ls -ld "$(doc_dir)" | /usr/bin/cut -c1-10)"
 # The extension has to survive: it is what QuickLook picks a renderer by.
 check "the preview kept the extension"     "top.txt" "$(/usr/bin/basename "$previewed")"
 check "it holds the entry's own bytes"     "top level" "$(/bin/cat "$previewed")"
@@ -196,6 +206,89 @@ check "a newline in a name is folded"      "a_b.txt" \
 b.txt')"
 check "a name that folds away still names something" "preview" \
     "$(zip_eval '_preview_filename(ARGV[0])' '..')"
+
+section "what the Linux preview shows, by what the file is"
+# These rules are plain functions, so they are checked on both systems.
+preview_text() { zip_eval "repr(_preview_text($1, ARGV[0]))" "$2"; } # <a Python bytes literal> <type>
+pixels() { zip_eval '_image_pixels(ARGV[0])' "$1"; }
+check "plain text"                      "'a\nb'"   "$(preview_text "b'a\\r\\nb'" text/plain)"
+check "text that file(1) did not name"  "'{}'"     "$(preview_text "b'{}'" application/json)"
+check "text in an older encoding"       "'caf\\xe9'" "$(zip_eval 'ascii(_preview_text(b"caf\xe9", "text/plain"))')"
+check "UTF-16"                          "'hi'"     "$(preview_text "b'\\xff\\xfeh\\x00i\\x00'" text/plain)"
+check "terminal codes are not text"     "' [2J'"   "$(preview_text "b'\\x1b[2J'" text/plain)"
+check "a binary file is not"            "None"     "$(preview_text "b'\\x00\\x01'" application/octet-stream)"
+check "nor a PDF"                       "None"     "$(preview_text "b'%PDF-1.4'" application/pdf)"
+check "a long text is cut, and says so" "True"     "$(zip_eval 'str(_preview_text(b"a" * PREVIEW_TEXT_BYTES, "text/plain").endswith("a\n..."))')"
+check "even inside a character"         "True"     "$(zip_eval 'str(_preview_text(b"a" * (PREVIEW_TEXT_BYTES - 1) + b"\xc3", "text/plain").endswith("a\n..."))')"
+check "a PNG's size"                    "65536"    "$(pixels 'PNG image data, 256 x 256, 16-bit/color RGBA, non-interlaced')"
+check "a JPEG's, not its density"       "6000000"  "$(pixels 'JPEG image data, JFIF standard 1.01, resolution (DPI), density 72x72, segment length 16, baseline, precision 8, 3000x2000, components 3')"
+check "a GIF's"                         "8000000"  "$(pixels 'GIF image data, version 89a, 4000 x 2000')"
+check "a BMP's, not its resolution"     "100"      "$(pixels 'PC bitmap, Windows 3.x format, 10 x 10 x 24, image size 320, resolution 11811 x 11811 px/m, cbSize 374, bits offset 54')"
+check "a BMP's, stored from the top"    "900000000" "$(pixels 'PC bitmap, Windows 3.x format, 30000 x -30000 x 24, resolution 2835 x 2835 px/m, cbSize 54, bits offset 54')"
+check "none when it has none"           ""         "$(pixels 'JPEG image data')"
+check "nor from a comment in the file"  ""         "$(pixels 'JPEG image data, JFIF standard 1.01, segment length 16, comment: "10x10, components 3"')"
+check "nor after an error"              ""         "$(pixels 'ERROR: JPEG image data, comment: "10 x 10" name use count (60) exceeded')"
+
+# A TIFF is read by the applet, as GTK ends the applet on one that is too large
+tiff_pixels() { # <type of the width: 3 short, 4 long, 16 64-bit> <width> <height>
+    "$OMCTEST_PYTHON" "$TEST_HELPERS/make_tiff.py" "$OMCTEST_WORK/size.tif" "$1" "$2" "$3"
+    zip_eval '_tiff_pixels(ARGV[0])' "$OMCTEST_WORK/size.tif"
+}
+check "a TIFF's"                        "8000"      "$(tiff_pixels 3 80 100)"
+check "a huge TIFF's"                   "625000000" "$(tiff_pixels 4 25000 25000)"
+check "not one that file(1) misreads"   ""          "$(tiff_pixels 16 25000 25000)"
+
+section "a file of another name, or that goes away, does not end the handler"
+check "a gone file"                     "None"     "$(zip_eval 'str([show_preview.__globals__.update(IS_LINUX=True), show_preview("/nonexistent/x", "text/plain")][1])')"
+long_name="$(zip_eval '"\u65e5" * 85 + ".jpeg"')"
+check "a long name is within 255 bytes" "True .jpeg" \
+    "$(zip_eval '[_preview_filename.__globals__.update(IS_LINUX=True), (lambda n: "%s %s" % (190 < len(n.encode()) <= 200, n[-5:]))(_preview_filename(ARGV[0]))][1]' "$long_name")"
+check "a mark at the start is not text" "'hi'"     "$(preview_text "b'\\xef\\xbb\\xbfhi'" text/plain)"
+
+if [ "$IS_LINUX" = "yes" ]; then
+    section "the Linux preview, from the selection to the pane"
+    picture_zip="$OMCTEST_WORK/pictures.zip"
+    "$OMCTEST_PYTHON" "$TEST_HELPERS/make_tiff.py" "$OMCTEST_WORK/small.tif" 3 80 100
+    "$OMCTEST_PYTHON" "$TEST_HELPERS/make_tiff.py" "$OMCTEST_WORK/huge.tif" 4 25000 25000
+    "$OMCTEST_PYTHON" "$TEST_HELPERS/make_tiff.py" "$OMCTEST_WORK/forged.tif" 16 25000 25000
+    /bin/cp "$OMCTEST_WORK/small.tif" "$OMCTEST_WORK/photo.txt"
+    (cd "$OMCTEST_WORK" && /usr/bin/python3 -m zipfile -c "$picture_zip" small.tif huge.tif forged.tif photo.txt)
+    reset_document
+    omc_object "$picture_zip"
+    omc_run Zip.main
+    select_entry() { ui_reset; feed_row_to Zip.selection.changed "$1" "1 KB" "" "$1" "0" "0"; }
+    select_entry small.tif
+    check "an image is shown"           "1 small.tif" "$(ui_visible $ID_PREVIEW_IMAGE) $(/usr/bin/basename "$(previewed_file)")"
+    select_entry photo.txt
+    check "by what it is, not its name" "1 photo.txt.tif" "$(ui_visible $ID_PREVIEW_IMAGE) $(/usr/bin/basename "$(previewed_file)")"
+    select_entry huge.tif
+    check "not a huge one"              "0 This image is too large to preview." "$(ui_visible $ID_PREVIEW_IMAGE) $(ui_value $ID_PREVIEW_NONE)"
+    select_entry forged.tif
+    check "nor one of an unsure size"   "0 No preview" "$(ui_visible $ID_PREVIEW_IMAGE) $(ui_value $ID_PREVIEW_NONE)"
+    ui_reset
+    zip_eval 'describe_and_preview("small.tif", "0", "0")' > /dev/null
+    check "nor a row no longer selected" "0" "$(ui_calls "\b$ID_PREVIEW_IMAGE.omc_show")"
+fi
+
+section "a working folder that another user made is refused"
+reset_document
+alerts_reset
+alert_answers_reset
+alert_answer 0
+zip_eval '[os.__dict__.update(getuid=lambda: -1), doc_dir()][1]' > /dev/null
+ended=$?
+check "the handler ends"                "1"        "$ended"
+check "with an alert"                   "1"        "$(alerts_mention 'another user made it')"
+check "control: the user's own is used" "$(doc_dir)" "$(zip_eval 'doc_dir()')"
+
+section "a helper that does not run is reported, and nothing is opened"
+reset_document
+alerts_reset
+alert_answers_reset
+alert_answer 0
+check "it says so"                      "False"    "$(zip_eval 'str([helper_runs.__globals__.update(ARCHIVE_TOOL="/nonexistent/archive"), helper_runs()][1])')"
+check "in an alert"                     "1"        "$(alerts_mention 'archive helper does not run')"
+check "control: the real one runs"      "True"     "$(zip_eval 'str(helper_runs())')"
 
 section "8. narrowing on raw bytes must not lose a non-ASCII match"
 # level and find filter the cached model on its RAW BYTES and decode only what

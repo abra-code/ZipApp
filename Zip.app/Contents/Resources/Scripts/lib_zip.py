@@ -9,10 +9,13 @@ large archive for browsing costs no copy. Save writes the working copy back to
 the original (or Save As to a chosen path).
 """
 
+import codecs
 import os
 import re
 import sys
 import shutil
+import stat
+import struct
 import subprocess
 import tempfile
 import urllib.parse
@@ -36,6 +39,12 @@ PYTHON3 = os.path.join(APP_BUNDLE, "Contents/Library/Python/bin/python3")
 ZIPTOOL = os.path.join(APP_BUNDLE, "Contents/Resources/Scripts/ziptool.py")
 ARCHIVE_TOOL = os.path.join(APP_BUNDLE, "Contents/Helpers/archive")  # native libarchive helper (recrypt)
 FILE_TOOL = "/usr/bin/file"      # type detection + human-readable Kind
+OPEN_TOOL = os.path.join(SUPPORT_PATH, "open")
+
+# The applet runs on macOS and Linux. Where the two differ, a handler asks this.
+IS_LINUX = sys.platform == "linux"
+SYSTEM_NAME = "Linux" if IS_LINUX else "macOS"
+REVEAL_TITLE = "Show in File Manager" if IS_LINUX else "Show in Finder"
 
 # --- View IDs (match Zip.json) -------------------------------------------
 ID_TABLE = 10
@@ -70,6 +79,11 @@ ID_PREVIEW = 70
 # than the status row's bar because this is a content pane, not a strip: the
 # right shape here is something centered in the space being filled.
 ID_PREVIEW_BUSY = 71
+# Linux has no QuickLook: Zip.json has these three in its place there, one of
+# them shown at a time.
+ID_PREVIEW_IMAGE = 72
+ID_PREVIEW_TEXT = 73
+ID_PREVIEW_NONE = 74
 ID_STATUS = 80
 # The status row's two progress indicators. The test suite imports these by
 # reading bare "ID_NAME = <digits>" lines out of this file, so the note goes
@@ -101,14 +115,26 @@ PB_EX_LAST = "zip_ex_last_%s" % DOCUMENT_UUID      # last-extracted path (for to
 PB_CLOSE_AFTER_SAVE = "zip_close_after_save_%s" % DOCUMENT_UUID
 
 TMP = os.environ.get("TMPDIR", "/tmp")
-DEBUG = os.path.isfile(os.path.join(TMP, "zip_debug"))
+
+
+def _debug_wanted():
+    """Whether the user made the switch file. On Linux others can write to /tmp."""
+    try:
+        return os.lstat(os.path.join(TMP, "zip_debug")).st_uid == os.getuid()
+    except OSError:
+        return False
+
+
+DEBUG = _debug_wanted()
 _LOG = os.path.join(TMP, "zip_debug.log")
 
 
 def log(msg):
     if DEBUG:
         try:
-            with open(_LOG, "a", errors="surrogateescape") as f:
+            # For the user only, and never through another user's link
+            with open(_LOG, "a", errors="surrogateescape",
+                      opener=lambda path, flags: os.open(path, flags | os.O_NOFOLLOW, 0o600)) as f:
                 f.write(str(msg) + "\n")
         except OSError:
             pass
@@ -178,9 +204,19 @@ def set_value(view_id, value):
     subprocess.run([DIALOG_TOOL, WINDOW_UUID, str(view_id), str(value)], capture_output=True)
 
 
+def set_property(view_id, name, value):
+    subprocess.run([DIALOG_TOOL, WINDOW_UUID, str(view_id), "omc_set_property", name, value],
+                   capture_output=True)
+
+
 def enable_view(view_id, enabled=True):
     cmd = "omc_enable" if enabled else "omc_disable"
     subprocess.run([DIALOG_TOOL, WINDOW_UUID, str(view_id), cmd], capture_output=True)
+
+
+def reveal(path):
+    """Show the item in the Finder, or in the file manager on Linux."""
+    return subprocess.run([OPEN_TOOL, "-R", path], capture_output=True).returncode == 0
 
 
 def show_view(view_id, visible=True):
@@ -311,6 +347,10 @@ def feed_table(tsv_text):
     subprocess.run([DIALOG_TOOL, WINDOW_UUID, str(ID_TABLE), "omc_table_set_rows_from_stdin"],
                    input=tsv_text.encode("utf-8", "surrogateescape"),
                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    if IS_LINUX:
+        # The new rows would keep a highlight from the old ones, on a row that
+        # the applet does not have as its selection.
+        subprocess.run([DIALOG_TOOL, WINDOW_UUID, str(ID_TABLE), "omc_deselect"], capture_output=True)
 
 
 def clear_table():
@@ -459,7 +499,16 @@ def progress_reporter():
 # --- Document state -------------------------------------------------------
 def doc_dir():
     d = os.path.join(TMP, "zip-%s" % DOCUMENT_UUID)
-    os.makedirs(d, exist_ok=True)
+    # For the user only: it holds decrypted previews, and /tmp on Linux is shared.
+    # (The temp folder on macOS is the user's own.)
+    os.makedirs(d, mode=0o700, exist_ok=True)
+    # The window's ID is in the arguments of the tools run before the folder is
+    # first made, so in a shared /tmp another user can get there first.
+    info = os.lstat(d)
+    if info.st_uid != os.getuid() or not stat.S_ISDIR(info.st_mode):
+        alert("Zip cannot use its working folder, because another user made it:\n%s" % d,
+              level="caution")
+        sys.exit(1)
     return d
 
 
@@ -642,7 +691,7 @@ def clear_inspector():
     set_value(ID_DET_SIZE, "-")
     set_value(ID_DET_MOD, "-")
     set_value(ID_DET_ENC, "-")
-    set_value(ID_PREVIEW, "")
+    clear_preview()
 
 
 def _file_describe(buf):
@@ -745,7 +794,14 @@ def _preview_filename(entry):
     safe = "".join("_" if (ch in "/\\\0" or ord(ch) < 32 or "\ud800" <= ch <= "\udfff")
                    else ch for ch in base)
     # A name that folded away to nothing, or to dots, is not a filename.
-    return (safe[:200] if safe.strip(". ") else "preview")
+    safe = safe[:200] if safe.strip(". ") else "preview"
+    if IS_LINUX and len(safe.encode("utf-8")) > 200:
+        # A name is at most 255 bytes there, and show_preview may add to it
+        stem, ext = os.path.splitext(safe)
+        ext = ext if len(ext.encode("utf-8")) <= 20 else ""
+        room = 200 - len(ext.encode("utf-8"))
+        safe = stem.encode("utf-8")[:room].decode("utf-8", "ignore") + ext
+    return safe
 
 
 def extract_for_preview(entry, pw):
@@ -777,11 +833,18 @@ def extract_for_preview(entry, pw):
     shutil.rmtree(pdir, ignore_errors=True)   # only ever hold the current preview
     try:
         os.makedirs(pdir, exist_ok=True)
+        if IS_LINUX:
+            # A folder of this handler's own. Handlers run at the same time (a
+            # double-click starts two), and the file that show_preview checked
+            # must not become another one of the same name.
+            pdir = tempfile.mkdtemp(dir=pdir)
     except OSError as e:
         log("preview: cannot make %s: %s" % (pdir, e))
         return None
     dest = os.path.join(pdir, _preview_filename(entry))
     args = ["read", arc, "--entry=%s" % entry]
+    if IS_LINUX:
+        args.append("--max=%d" % PREVIEW_FILE_BYTES)
     if pw:
         args.append("--pwd-stdin")
     try:
@@ -798,11 +861,150 @@ def extract_for_preview(entry, pw):
     return dest
 
 
+# --- The preview pane -----------------------------------------------------
+# macOS: one QuickLook element, given the file's path. Linux: an image or the
+# text, by what the file is. An image is decoded inside the applet there, where
+# QuickLook uses a process of its own, so its size is checked first: a small
+# file can hold a picture that needs gigabytes.
+PREVIEW_IMAGE_EXTENSIONS = {
+    "image/png": ("png",), "image/jpeg": ("jpg", "jpeg"), "image/gif": ("gif",),
+    "image/bmp": ("bmp",), "image/x-ms-bmp": ("bmp",), "image/tiff": ("tif", "tiff")}
+PREVIEW_IMAGE_PIXELS = 64 * 1000 * 1000
+PREVIEW_TEXT_BYTES = 64 * 1024
+# The most of an entry that is extracted on Linux, where /tmp is often in memory
+# and only images and the start of a text are shown.
+PREVIEW_FILE_BYTES = 256 * 1024 * 1024
+
+
+def _image_pixels(description):
+    """The number of pixels, from file(1)'s description of an image, or None.
+
+    Only from the place where file(1) itself puts the size: a description can
+    also quote text from the file, such as a comment that names another size. Not
+    for TIFF, see _tiff_pixels."""
+    if description.startswith("JPEG"):
+        size = re.search(r", (\d+)x(\d+), components \d+$", description)
+    else:
+        # The height of a BMP is negative when its rows go from top to bottom
+        size = re.match(r"(?:PNG image data|GIF image data, version [^,]*|PC bitmap, [^,]*)"
+                        r", (\d+) x -?(\d+)\b", description)
+    return int(size.group(1)) * int(size.group(2)) if size else None
+
+
+def _tiff_pixels(path):
+    """The number of pixels that a TIFF file declares, or None.
+
+    Read here because file(1) can describe another size than the decoder finds
+    (it prints a 64-bit value's position as the value), and GTK ends the whole
+    applet when it cannot get the memory for a TIFF."""
+    try:
+        with open(path, "rb") as f:
+            head = f.read(8)
+            order = {b"II*\0": "<", b"MM\0*": ">"}.get(head[:4])
+            if not order:
+                return None
+            f.seek(struct.unpack(order + "I", head[4:])[0])
+            count = struct.unpack(order + "H", f.read(2))[0]
+            entries = f.read(12 * count)
+            sizes = {256: [], 257: []}      # width, height
+            for tag, kind, n, value in struct.iter_unpack(order + "HHI4s", entries):
+                if tag in sizes:
+                    code = {3: "H", 4: "I"}.get(kind)
+                    if not code or n != 1:
+                        return None         # no program writes these
+                    sizes[tag].append(struct.unpack_from(order + code, value)[0])
+    except (OSError, struct.error):
+        return None
+    if not sizes[256] or not sizes[257]:
+        return None
+    return max(sizes[256]) * max(sizes[257])
+
+
+def _preview_text(data, mime):
+    """<data>, the start of a file, as text to show, or None if it is not text."""
+    whole = len(data) < PREVIEW_TEXT_BYTES
+    if data.startswith((b"\xff\xfe", b"\xfe\xff")):
+        text = data.decode("utf-16", "replace")
+    elif mime == "application/pdf":
+        return None
+    else:
+        try:
+            # Not final when cut: the last character may be incomplete
+            text = codecs.getincrementaldecoder("utf-8-sig")().decode(data, whole)
+        except UnicodeDecodeError:
+            if not mime.startswith("text/"):
+                return None
+            text = data.decode("latin-1")
+    if "\0" in text:
+        return None
+    text = text.replace("\r\n", "\n").replace("\r", "\n")
+    text = "".join(ch if ch in "\n\t" or ch.isprintable() else " " for ch in text)
+    return text if whole else text + "\n..."
+
+
+def _show_linux_preview(image="", text="", none=""):
+    set_property(ID_PREVIEW_IMAGE, "filePath", image)
+    subprocess.run([DIALOG_TOOL, WINDOW_UUID, str(ID_PREVIEW_TEXT), "omc_set_value_from_stdin"],
+                   input=text.encode("utf-8", "replace"), capture_output=True)
+    set_value(ID_PREVIEW_NONE, none)
+    show_view(ID_PREVIEW_IMAGE, bool(image))
+    show_view(ID_PREVIEW_TEXT, bool(text))
+    show_view(ID_PREVIEW_NONE, bool(none))
+
+
+def clear_preview():
+    if IS_LINUX:
+        _show_linux_preview()
+    else:
+        set_value(ID_PREVIEW, "")
+
+
+def show_preview(path, mime):
+    """Show the file at <path>, in the preview folder, whose type is <mime>."""
+    if not IS_LINUX:
+        set_value(ID_PREVIEW, path)
+        return
+    try:
+        _show_linux_file(path, mime)
+    except OSError as e:
+        # The handler of a newer selection removed the file, and shows its own
+        log("preview: %s" % e)
+
+
+def _show_linux_file(path, mime):
+    if mime in PREVIEW_IMAGE_EXTENSIONS:
+        if mime == "image/tiff":
+            pixels = _tiff_pixels(path)
+        else:
+            # Of the whole file: a photo's size can be behind a long header
+            described = subprocess.run([FILE_TOOL, "--brief", path], capture_output=True)
+            pixels = _image_pixels(described.stdout.decode("utf-8", "replace").strip())
+        cut = os.path.getsize(path) >= PREVIEW_FILE_BYTES
+        if cut or pixels is None or pixels > PREVIEW_IMAGE_PIXELS:
+            _show_linux_preview(none="This image is too large to preview."
+                                if cut or pixels else "No preview")
+            return
+        # The Image element goes by the file name's extension
+        extensions = PREVIEW_IMAGE_EXTENSIONS[mime]
+        if os.path.splitext(path)[1][1:].lower() not in extensions:
+            os.rename(path, path + "." + extensions[0])
+            path += "." + extensions[0]
+        _show_linux_preview(image=path)
+        return
+    with open(path, "rb") as f:
+        data = f.read(PREVIEW_TEXT_BYTES)
+    text = _preview_text(data, mime)
+    if text:
+        _show_linux_preview(text=text)
+    else:
+        _show_linux_preview(none="Empty file" if not data else "No preview")
+
+
 def describe_and_preview(fullpath, isdir, enc):
-    """Set the Kind detail row and feed the inline native Quick Look pane.
+    """Set the Kind detail row and feed the inline preview pane.
 
     The selected entry is extracted on demand to a per-document scratch dir and
-    handed to the QuickLook view (ID_PREVIEW) by file path. Kind is detected
+    handed to the preview pane by file path (show_preview). Kind is detected
     content-based via file(1) on the extracted bytes - so extensionless text such
     as README/Makefile/LICENSE is named, not guessed. Folders, and encrypted
     entries before the session password is known, clear the pane.
@@ -813,7 +1015,7 @@ def describe_and_preview(fullpath, isdir, enc):
     # displayed beside the right one's name, size and path in the inspector.
     # Whether the row that follows is a folder, a locked entry or a file that
     # takes two seconds to read, the honest thing to show meanwhile is nothing.
-    set_value(ID_PREVIEW, "")
+    clear_preview()
     if isdir == "1":
         set_value(ID_DET_KIND, "Folder")
         return
@@ -828,6 +1030,8 @@ def describe_and_preview(fullpath, isdir, enc):
         path = extract_for_preview(fullpath, pw)
     finally:
         show_preview_busy(False)
+    if IS_LINUX and sel_path() != fullpath:
+        return      # another row was selected meanwhile; its handler shows that one
     if not path:
         # Extraction failed - on an encrypted entry this means a wrong password.
         # The pane is already empty; it was cleared on the way in.
@@ -837,10 +1041,12 @@ def describe_and_preview(fullpath, isdir, enc):
         with open(path, "rb") as f:
             head = f.read(8192)
     except OSError:
+        if IS_LINUX:
+            return      # removed by a second handler for the same row, which shows it
         head = b""
     mime, desc = _file_describe(head)
     set_value(ID_DET_KIND, desc or mime or "-")
-    set_value(ID_PREVIEW, path)
+    show_preview(path, mime)
 
 
 # --- Loading / creating documents ----------------------------------------
@@ -899,8 +1105,34 @@ def load_archive(path):
         hide_progress()
 
 
+def helper_runs():
+    """Whether the archive helper starts, having told the user if it does not.
+
+    Without this check an archive would look like a file that is no archive, and
+    be put into a new one. On Linux the helper needs a system library that a
+    desktop may lack."""
+    try:
+        # With no arguments it prints its usage and exits 1
+        r = subprocess.run([ARCHIVE_TOOL], capture_output=True)
+        if r.returncode == 1:
+            return True
+        why = (r.stderr or b"").decode("utf-8", "replace").strip().split("\n")[0]
+        why = why or "It ended with code %d." % r.returncode
+    except OSError as e:
+        why = e.strerror
+    message = "Zip cannot open or create archives, because its archive helper does not run.\n\n%s" % why
+    if IS_LINUX and "libarchive" in why:
+        message += ("\n\nInstall the libarchive library: the package is libarchive13t64 on "
+                    "Debian and Ubuntu, and libarchive on Fedora.")
+    alert(message, level="caution")
+    set_status("The archive helper does not run.")
+    return False
+
+
 def new_archive():
-    """Create a new empty untitled document."""
+    """Create a new empty untitled document. False if that is not possible."""
+    if not helper_runs():
+        return False
     pb_set(PB_ORIGINAL, "")
     pb_set(PB_DIRTY, "")
     pb_set(PB_PASSWORD, "")
@@ -916,6 +1148,7 @@ def new_archive():
     refresh_title()
     refresh_lock_menu()
     set_status("New archive - add files, then Save.")
+    return True
 
 
 def new_archive_with(content_path):
@@ -923,7 +1156,8 @@ def new_archive_with(content_path):
 
     Compressing a folder is the slowest thing this app does, so add_paths shows
     the status row's progress bar while it runs."""
-    new_archive()
+    if not new_archive():
+        return
     if not add_paths([content_path], prefix=""):
         # add_paths has already said what went wrong, in the status bar and in
         # an alert. Overwriting that with "Save to keep it" would invite the
@@ -1120,14 +1354,14 @@ def _confirm_low_space(r):
               level="caution")
         return False
     return alert(
-        "Compressing this could leave the disk too full for macOS to work "
+        "Compressing this could leave the disk too full for %s to work "
         "comfortably.\n\n"
         "These items hold %s uncompressed. The archive will be smaller - how "
         "much smaller is not known until it is written - and the compressed "
         "copy is written before the originals are freed, so the space is "
         "needed either way.\n\n"
         "Free space now: %s\nWanted before starting: %s"
-        % (human_bytes(source), human_bytes(free), human_bytes(needed)),
+        % (SYSTEM_NAME, human_bytes(source), human_bytes(free), human_bytes(needed)),
         title="Low Disk Space", level="caution",
         ok="Compress Anyway", cancel="Cancel") == 0
 
@@ -1429,9 +1663,9 @@ def _space_for_write(src, dest):
         replaced = 0
     return alert("Saving “%s” would leave very little free space.\n\n"
                  "This archive is %s.\nFree space after saving: about %s\n\n"
-                 "macOS needs free space for swap files and system caches."
+                 "%s needs free space for swap files and system caches."
                  % (os.path.basename(dest), human_bytes(need),
-                    human_bytes(max(free - need + replaced, 0))),
+                    human_bytes(max(free - need + replaced, 0)), SYSTEM_NAME),
                  title="Low Disk Space", level="caution",
                  ok="Save Anyway", cancel="Cancel") == 0
 
@@ -1626,9 +1860,9 @@ def offer_recovery(path, message):
     # very "purged TMPDIR = lost edits" trap that issue 4 was about.
     rc = alert("%s\n\nA temporary copy of your changes is here - move it "
                "somewhere safe to keep it:\n%s" % (message, path),
-               title="Not Saved", level="caution", ok="Show in Finder", cancel="OK")
+               title="Not Saved", level="caution", ok=REVEAL_TITLE, cancel="OK")
     if rc == 0:
-        subprocess.run(["/usr/bin/open", "-R", path], capture_output=True)
+        reveal(path)
 
 
 def cleanup():
@@ -1695,7 +1929,7 @@ def do_extract():
                    % (root, " - some entries were skipped" if rc == 5 else ""))
         pb_set(PB_EX_LAST, root)
         present_toast("Extracted" + (", some entries skipped" if rc == 5 else ""),
-                      6, "Show in Finder", "Zip.reveal")
+                      6, REVEAL_TITLE, "Zip.reveal")
         log("extract: no result summary (rc=%s): %s"
             % (rc, (r.stderr or b"").decode("utf-8", "replace")))
         if rc == 5:
@@ -1726,7 +1960,7 @@ def do_extract():
         toast = "Extracted %d item%s" % (count, "" if count == 1 else "s")
         if skipped:
             toast += ", %d skipped" % skipped
-        present_toast(toast, 6, "Show in Finder", "Zip.reveal")
+        present_toast(toast, 6, REVEAL_TITLE, "Zip.reveal")
         if skipped or renamed:
             # The helper named each rejected and each repaired entry on stderr.
             # log() only writes when debug logging is switched on, so this is a

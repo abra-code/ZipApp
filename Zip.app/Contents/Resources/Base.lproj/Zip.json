@@ -179,7 +179,9 @@
                     { "viewType": "Text" }
                   ],
                   "widths": [24, 300, 90],
+                  "widths:linux": [40, 290, 100],
                   "minWidths": [20, 160, 60],
+                  "minWidths:linux": [40, 160, 80],
                   "actionID": "Zip.selection.changed",
                   "doubleClickActionID": "Zip.row.activated",
                   "onDropTypes": ["public.file-url", "public.folder"],
@@ -267,7 +269,36 @@
                     "properties": { "frame": { "maxWidth": "infinity", "maxHeight": "infinity" } },
                     "children": [
                       {
-                        "type": "QuickLook",
+                        "type:linux": "Image",
+                        "id": 72,
+                        "properties": {
+                          "resizable": true,
+                          "contentMode": "fit",
+                          "hidden": true,
+                          "frame": { "maxWidth": "infinity", "maxHeight": "infinity" }
+                        }
+                      },
+                      {
+                        "type:linux": "TextEditor",
+                        "id": 73,
+                        "properties": {
+                          "readOnly": true,
+                          "hidden": true,
+                          "font": { "size": 12, "design": "monospaced" },
+                          "frame": { "minHeight": 160, "maxWidth": "infinity", "maxHeight": "infinity" }
+                        }
+                      },
+                      {
+                        "type:linux": "Text",
+                        "id": 74,
+                        "properties": {
+                          "text": "",
+                          "hidden": true,
+                          "foregroundStyle": "secondary"
+                        }
+                      },
+                      {
+                        "type:apple": "QuickLook",
                         "id": 70,
                         "properties": {
                           "previewStyle": "compact",

@@ -83,10 +83,10 @@ check "Extract is on"                     "1"             "$(ui_enabled $ID_EXTR
 check "Delete is on"                      "1"             "$(ui_enabled $ID_DELETE_BTN)"
 check "the status bar shows the location" "/top.txt"      "$(ui_value $ID_STATUS)"
 check "the selection was recorded"        "top.txt"       "$(sel_path)"
-check "the preview pane got a real file"  "yes"           "$([ -f "$(ui_value $ID_PREVIEW)" ] && echo yes || echo no)"
+check "the preview pane got a real file"  "yes"           "$([ -f "$(previewed_file)" ] && echo yes || echo no)"
 # It must be the archive's own bytes in the document's own scratch, never a path
 # reached by following a stored symlink out of the extraction directory.
-check "extracted inside the document"     "yes"           "$(path_is_inside "$(preview_dir)" "$(ui_value $ID_PREVIEW)")"
+check "extracted inside the document"     "yes"           "$(path_is_inside "$(preview_dir)" "$(previewed_file)")"
 
 section "5. the .. row is not a selection"
 feed_row_to Zip.selection.changed ".." "" "" "__UP__" "1" "0"

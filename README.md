@@ -1,9 +1,9 @@
 # Zip
 ![Zip Icon](Icon/Bolt-macOS-256x256@1x.png)
 
-A native macOS zip archive manager. Open a `.zip`, browse its contents in a Finder-like window, and extract, add, delete, or encrypt entries — including AES-encrypted archives that the stock tools handle awkwardly or not at all. Zip is a document-based editor: changes are staged and written back on save.
+A native zip archive manager for macOS and Linux. Open a `.zip`, browse its contents in a Finder-like window, and extract, add, delete, or encrypt entries - including AES-encrypted archives that the stock tools handle awkwardly or not at all. Zip is a document-based editor: changes are staged and written back on save.
 
-**Requires macOS 14.6 (Sonoma) or later.**
+**Requires macOS 14.6 (Sonoma) or later, or Debian 13, Ubuntu 26.04, Fedora 45 or newer.**
 
 ---
 
@@ -15,6 +15,16 @@ Open a zip from Finder (double-click / Open With), by dropping it on the window,
 
 The Services menu in Finder has "View Contents with Zip" for zip archives, including types that are zip archives by definition, such as `.jar`. It opens the archive in a Zip window without extracting it, whichever app opens zip files by default. Each selected archive gets its own window.
 
+On Linux the item is in the file manager's context menu, when the Command Engine's package for that file manager is installed and Zip is on the desktop's app list.
+
+### Linux
+
+The same bundle source builds on Linux: run `./update_zip.sh`, which builds the `archive` helper, then build Zip.app with AppletBuilder for Linux, which also lists the libraries the helper needs for the applet's installer. An applet built on one system does not run on the other: copy the folder and build it there.
+
+- **Packages:** the helper needs libarchive (`libarchive13t64` on Debian and Ubuntu, `libarchive` on Fedora), which most desktops have. Zip says so when it is missing. `file` names the kind of the selected entry, and previewing images depends on it.
+- **Preview:** there is no QuickLook. Images (PNG, JPEG, GIF, BMP, TIFF) and the first 64 KB of text files are shown in the window; other files, and images of more than 64 megapixels, have no preview.
+- **Building the helper** needs a C++ compiler (`g++`, or `gcc-c++` on Fedora).
+
 ---
 
 ## Requirements
@@ -22,18 +32,20 @@ The Services menu in Finder has "View Contents with Zip" for zip archives, inclu
 | Requirement | Notes |
 |---|---|
 | macOS 14.6+ | Sonoma minimum |
-| No external dependencies | Uses the system `libarchive` library, an embedded Python 3 runtime, and the bundled `archive` helper. Nothing to install. |
+| Linux | GNOME 48 or newer libraries, and the Command Engine packages; see [Linux](#linux) |
+| No external dependencies on macOS | Uses the system `libarchive` library, an embedded Python 3 runtime, and the bundled `archive` helper. Nothing to install. |
 
 ---
 
 ## Features
 
 - **Browse** entries with name, size, compressed size, and date; folder drill-down with a breadcrumb, plus a flat filtered/search view.
+- **Preview** the selected file.
 - **Extract** selected entries, a selected folder subtree, or the whole archive to a chosen destination.
 - **Modify** the archive: add files and folders, delete selected entries.
 - **Create** a new archive from dropped files.
 - **Encryption**: detect encrypted archives, prompt for the password, and extract; create password-protected archives.
-- **Reveal** extracted output in Finder.
+- **Reveal** extracted output in Finder, or in the file manager on Linux.
 
 `.cbz` comic archives are zips and open for free. Other formats (tar, 7z, rar) are out of scope; Zip is zip-only.
 

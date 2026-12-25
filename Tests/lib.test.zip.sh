@@ -20,6 +20,12 @@
 
 TEST_HELPERS="$OMCTEST_TESTS/helpers"
 
+system_name="$(/usr/bin/uname -s)"
+IS_LINUX="no"
+[ "$system_name" = "Linux" ] && IS_LINUX="yes"
+system_label="macOS"     # as the alerts name it
+[ "$IS_LINUX" = "yes" ] && system_label="Linux"
+
 # The low-space question depends on how full the machine running the tests is, and
 # an unexpected alert shifts every alert count. Off unless a test turns it on.
 omctest_setvar ZIP_DISK_HEADROOM_GB 0
@@ -44,6 +50,14 @@ doc_dir() {
 
 tsv_path() { printf '%s/entries.tsv' "$(doc_dir)"; }
 preview_dir() { printf '%s/preview' "$(doc_dir)"; }
+# The file in the preview pane: on Linux the pane may show its text instead
+previewed_file() {
+    if [ "$IS_LINUX" = "yes" ]; then
+        /usr/bin/find "$(preview_dir)" -type f
+    else
+        ui_value "$ID_PREVIEW"
+    fi
+}
 
 # --- Per-document state, which lives entirely in the pasteboard ----------------
 #
