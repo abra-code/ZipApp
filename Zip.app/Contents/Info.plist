@@ -62,5 +62,30 @@
 	<string>Zip sends AppleEvents to other apps to provide functionality unique to this applet.</string>
 	<key>NSPrincipalClass</key>
 	<string>NSApplication</string>
+	<key>NSServices</key>
+	<array>
+		<dict>
+			<key>NSMenuItem</key>
+			<dict>
+				<key>default</key>
+				<string>View Contents with Zip</string>
+			</dict>
+			<key>NSMessage</key>
+			<string>runOMCService</string>
+			<key>NSPortName</key>
+			<string>OMCService</string>
+			<key>NSRequiredContext</key>
+			<dict/>
+			<key>NSReturnTypes</key>
+			<array/>
+			<key>NSSendFileTypes</key>
+			<array>
+				<string>public.zip-archive</string>
+				<string>com.pkware.zip-archive</string>
+			</array>
+			<key>NSUserData</key>
+			<string>Zip</string>
+		</dict>
+	</array>
 </dict>
 </plist>

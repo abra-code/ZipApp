@@ -294,6 +294,16 @@ check "a folder loses its trailing slash" "/docs"         "$(zip_eval 'arc_locat
 check "a tab and a space stay distinct"   "no"            "$(zip_is 'path_encode(ARGV[0]) == path_encode(ARGV[1])' "$(printf 'a\tb.txt')" 'a b.txt')"
 check "and the encoding round-trips"      "yes"           "$(zip_is 'path_decode(path_encode(ARGV[0])) == ARGV[0]' "$(printf 'a\tb.txt')")"
 
+section "the service for zip archives runs the main command"
+service_value() { # <path below the first service>
+    "$OMC_OMC_SUPPORT_PATH/plister" get value "$OMCTEST_APP/Contents/Info.plist" "/NSServices/0/$1" 2>/dev/null
+}
+check "it is for zip archives" "public.zip-archive" "$(service_value NSSendFileTypes/0)"
+check "in both spellings of the type" "com.pkware.zip-archive" "$(service_value NSSendFileTypes/1)"
+check "the engine handles it" "runOMCService" "$(service_value NSMessage)"
+main_name="$("$OMC_OMC_SUPPORT_PATH/plister" get value "$OMCTEST_APP/Contents/Resources/Command.json" /COMMAND_LIST/0/NAME)"
+check "it runs the main command" "$main_name" "$(service_value NSUserData)"
+
 section "cumulative: the window never wrote to a view id it does not declare"
 # unknown_ids.log accumulates across the whole file, so this one assertion covers
 # every section above it. The line before it is its positive control: if the
