@@ -187,7 +187,7 @@ make_sample_zip() { # [name, default Sample.zip] -> prints the archive path
 # unreadable member is the point of the second form: the add cannot open that
 # file, having stored every other one, and the applet has to
 # report that as the partial result it is rather than as a total failure.
-make_source_tree() { # <name> [unreadable] -> prints the folder path
+make_source_tree() { # <name> [unreadable|closed] -> prints the folder path
     local tree_name="$1"
     local tree_path="$OMCTEST_WORK/$tree_name"
     /bin/rm -rf "$tree_path"
@@ -197,6 +197,12 @@ make_source_tree() { # <name> [unreadable] -> prints the folder path
     if [ "$2" = "unreadable" ]; then
         printf 'secret\n' > "$tree_path/locked.txt"
         /bin/chmod 000 "$tree_path/locked.txt"
+    fi
+    # "closed": a subfolder that cannot be listed
+    if [ "$2" = "closed" ]; then
+        /bin/mkdir -p "$tree_path/closed"
+        printf 'secret\n' > "$tree_path/closed/inside.txt"
+        /bin/chmod 000 "$tree_path/closed"
     fi
     printf '%s' "$tree_path"
 }

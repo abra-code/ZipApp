@@ -997,6 +997,27 @@ def _add_missing_count(r):
     return 0, 0
 
 
+def _add_missing_names(r):
+    """The names, for display, of the first few items ziptool could not add.
+
+    Only the lines right before the count are taken: ziptool prints them there,
+    percent-encoded, under a heading of its own, so whatever a raw name forged
+    further up is not read."""
+    lines = [x.rstrip("\r") for x in
+             (r.stderr or b"").decode("utf-8", "replace").split("\n")]
+    counts = [i for i, x in enumerate(lines)
+              if re.fullmatch(r"missing \d+ of \d+ items", x)]
+    names = []
+    for line in reversed(lines[:counts[-1]] if counts else []):
+        if not line.startswith("not added "):
+            break
+        name = urllib.parse.unquote(line[len("not added "):], errors="replace")
+        name = "".join(ch if ch.isprintable() else " " for ch in name)
+        # The end is what tells one item from its neighbors
+        names.append(name if len(name) <= 80 else "..." + name[-77:])
+    return names[::-1]
+
+
 def _status_summary(verb, note=""):
     # regenerate_model cached the count, which every caller has just run. Falling
     # back to parsing the model keeps this correct if that ever stops being true,
@@ -1300,12 +1321,15 @@ def _add_paths(paths, prefix=None):
         # helper reports each item it could not read, and named it on stderr.
         log("partial add: %s" % (r.stderr or b"").decode("utf-8", "replace"))
         n, total = _add_missing_count(r)
-        # The counts, never a raw stderr line: the line before this one holds an
-        # entry name, which may contain a newline and would put a fragment of
-        # itself in the alert.
-        alert("%s could not be added. The rest are in the archive - check the "
+        # Never a raw stderr line: an entry name may contain a newline and would
+        # put a fragment of itself in the alert.
+        names = _add_missing_names(r)
+        if n > len(names) > 0:
+            names.append("and %d more" % (n - len(names)))
+        alert("%s could not be added%s The rest are in the archive - check the "
               "list before saving."
-              % ("%d of %d items" % (n, total) if total else "Some items"),
+              % ("%d of %d items" % (n, total) if total else "Some items",
+                 ":\n\n%s\n\n" % "\n".join(names) if names else "."),
               level="caution")
     if renamed_note:
         # ziptool named each one on stderr (kept only when debug logging is on).

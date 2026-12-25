@@ -790,9 +790,14 @@ def cmd_create(args):
     return 0
 
 
+# How many of the items it could not add cmd_add names for the applet's alert
+MISSING_NAMED = 5
+
+
 def _additions_from_sources(sources, prefix, progress=False):
-    """Yield (source_file, arcname) pairs. A folder keeps its own name as the
-    root under prefix; a file is stored as prefix + basename.
+    """Returns ([(source file, archive name)], total bytes, [(archive name,
+    complaint)] of what could not be looked at). A folder keeps its own name as
+    the root under prefix; a file is stored as prefix + basename.
 
     Symlinks are collected as entries in their own right, never followed:
     os.walk (followlinks=False) lists a symlink-to-dir in dirs without
@@ -800,6 +805,7 @@ def _additions_from_sources(sources, prefix, progress=False):
     frameworks) depend on those links; following or dropping them breaks
     code signatures ("unsealed contents" from duplicated framework binaries)."""
     pairs = []
+    unread = []
     total_bytes = 0
     scanned = 0
 
@@ -815,12 +821,21 @@ def _additions_from_sources(sources, prefix, progress=False):
     for src in sources:
         src = src.rstrip("/")
         if not src or not os.path.lexists(src):
-            eprint("skip missing: %s" % src)
+            unread.append((prefix + (os.path.basename(src) or "/"), "no such item: %s" % src))
             continue
         base = os.path.basename(src)
         if os.path.isdir(src) and not os.path.islink(src):
             parent = os.path.dirname(src)
-            for root, dirs, files in os.walk(src):
+
+            def unreadable(error, parent=parent):
+                # os.walk says nothing by itself, and the folder would be missing
+                # from the archive after an add that reports success. It is not
+                # stored empty either: that would look like all of it.
+                rel = os.path.relpath(error.filename, parent)
+                unread.append((prefix + rel.replace(os.sep, "/") + "/",
+                               "cannot read folder %s: %s" % (error.filename, error.strerror)))
+
+            for root, dirs, files in os.walk(src, onerror=unreadable):
                 scanned = tick()
                 for fn in files:
                     full = os.path.join(root, fn)
@@ -844,7 +859,7 @@ def _additions_from_sources(sources, prefix, progress=False):
                 total_bytes += _size_on_disk(src)
     # The byte total is what the space preflight judges: it is the archive's
     # worst case, the size it would come to if nothing compressed at all.
-    return pairs, total_bytes
+    return pairs, total_bytes, unread
 
 
 def _fold(s):
@@ -983,9 +998,11 @@ def cmd_add(args):
         eprint("no sources on stdin")
         return 1
     progress = getattr(args, "progress", False)
-    to_add, source_bytes = _additions_from_sources(sources, args.prefix or "",
-                                                   progress=progress)
+    to_add, source_bytes, unread = _additions_from_sources(sources, args.prefix or "",
+                                                           progress=progress)
     if not to_add:
+        for _name, complaint in unread:
+            eprint(complaint)
         eprint("nothing to add")
         return 1
     shortfall = _space_shortfall(args.archive, source_bytes,
@@ -1061,12 +1078,21 @@ def cmd_add(args):
         return 4 if rc == 4 else 1
     if detail:
         eprint(detail)
+    for _name, complaint in unread:
+        eprint(complaint)
     # Names first (in <detail>), counts last: a name can contain a newline and so
     # forge a whole line, and the counts below are what the applet parses. The
     # LAST match of each pattern is the true one.
     asked = sum(1 for _name, source, _replaced in items if source)
-    if skipped:
-        eprint("missing %d of %d items" % (len(skipped), asked))
+    missing = [name for name, _complaint in unread] + [items[i][0] for i in skipped]
+    if missing:
+        # Encoded, so that a name stays on its line, and right before the count,
+        # which is how the caller tells these lines from a forged one. The heading
+        # ends the block: the line above it may be the tail of a raw name.
+        eprint("items not added:")
+        for name in missing[:MISSING_NAMED]:
+            eprint("not added %s" % path_encode(name))
+        eprint("missing %d of %d items" % (len(missing), asked + len(unread)))
     eprint("added %d item(s)" % (asked - len(skipped)))
     # Unconditional, including the zero: this is the LAST line on every path the
     # caller parses, and _added_under_other_names takes the last match of it. An
@@ -1076,7 +1102,7 @@ def cmd_add(args):
     eprint("%d name%s changed to fit the archive" % (repaired, "" if repaired == 1 else "s"))
     # 5 = the archive WAS modified, just not with everything, so the caller must
     # refresh its model and treat the document as changed.
-    return 5 if skipped else 0
+    return 5 if missing else 0
 
 
 def free_bytes(path):

@@ -298,6 +298,20 @@ def fixed_cases(work):
         check("nothing readable: exit 1, untouched", (1, True), (r.returncode, before == read_file(path)))
         os.chmod(locked, 0o644)
 
+        # A folder that cannot be listed counts as an item that was not added
+        closed = os.path.join(tree, "sub", "closed")
+        os.mkdir(closed, 0)
+        fresh([])
+        r = ziptool("add", path, stdin=os.path.join(tree, "sub"))
+        # The heading keeps a raw name in the line above it out of the block
+        check("closed folder: partial, named and counted", (5, True),
+              (r.returncode, b"\nitems not added:\nnot added sub/closed/\nmissing 1 of 3 items\n" in r.stderr))
+        check("closed folder: the rest is there", ["sub/", "sub/empty/", "sub/n.txt"], sorted(names(path)))
+        before = read_file(path)
+        r = ziptool("add", path, stdin=closed)
+        check("only a closed folder: exit 1, untouched", (1, True), (r.returncode, before == read_file(path)))
+        os.rmdir(closed)
+
     # Both spellings of a name as two unflagged entries: only the chosen one goes
     fresh([("caf@@.txt", "composed"), ("cafe@@.txt", "decomposed")],
           [(b"cafe@@", b"cafe\xcc\x81"), (b"caf@@", b"caf\xc3\xa9")])

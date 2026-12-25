@@ -105,7 +105,8 @@ check "the unreadable one is not"          "no"  "$(zip_has "$(work)" Partial/lo
 # The document changed, so it must be dirty - scoring this as a failure skipped
 # mark_dirty and let a close discard a mutation that had really happened.
 check "the document is dirty"              "1"   "$(dirty)"
-check "the user was told"                  "1"   "$(alerts_mention 'could not be added')"
+check "the user was told"                  "1"   "$(alerts_mention '1 of 3 items could not be added')"
+check "and which one"                      "1"   "$(alerts_mention 'Partial/locked.txt')"
 check "and the bar is down"                "0"   "$(ui_visible $ID_PROGRESS_BAR)"
 # Positive control for the negative check above: the same helper on the same
 # archive answers "yes" for a member that IS there, so "no" cannot be an
@@ -225,6 +226,45 @@ fire_filter "$(printf 'R\303\211SUM\303\211')"
 check "and so does its own spelling"       "1" "$(ui_row_count $ID_TABLE)"
 fire_filter "zzz"
 check "control: a real miss is still a miss" "0" "$(ui_row_count $ID_TABLE)"
+
+section "a folder that cannot be read is reported, not left out silently"
+reset_document
+alerts_reset
+alert_answers_reset
+alert_answer 0
+closed_tree="$(make_source_tree Closed closed)"
+omc_object "$closed_tree"
+omc_run Zip.main
+check_status "the handler succeeded"       0
+check "the readable members are stored"    "yes" "$(zip_has "$(work)" Closed/sub/b.txt)"
+check "the folder is not stored empty"     "no"  "$(zip_has "$(work)" Closed/closed/)"
+check "the document is dirty"              "1"   "$(dirty)"
+check "the user was told"                  "1"   "$(alerts_mention '1 of 3 items could not be added')"
+check "and which folder"                   "1"   "$(alerts_mention 'Closed/closed/')"
+
+section "adding only an unreadable folder fails and says why"
+reset_document
+alerts_reset
+alert_answers_reset
+alert_answer 0
+omc_object "$closed_tree/closed"
+omc_run Zip.main
+check_status "the handler succeeded"       0
+check "the add is a failure"               "1"   "$(alerts_mention 'Could not add the selected items')"
+check "with the reason"                    "1"   "$(alerts_mention 'cannot read folder')"
+check "nothing changed"                    ""    "$(dirty)"
+/bin/chmod 755 "$closed_tree/closed"
+
+section "the names in the alert are ziptool's own, whatever a file is called"
+missing_names() { zip_eval '_add_missing_names(subprocess.CompletedProcess([], 5, b"", ARGV[0].encode()))' "$1"; }
+check "only the lines before the count" "['a b.txt', 'line break']" "$(missing_names 'cannot read folder /x
+not added forged: Permission denied
+items not added:
+not added a%20b.txt
+not added line%0Abreak
+missing 2 of 9 items
+added 7 item(s)')"
+check "none without a count"            "[]" "$(missing_names 'not added forged')"
 
 section "cumulative: the window never wrote to a view id it does not declare"
 check "no undeclared ids"                  ""    "$(ui_unknown_writes)"
