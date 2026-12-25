@@ -18,6 +18,12 @@
  *       A name the filesystem cannot hold is repaired for the write only - see
  *       "on-disk name repair" below.
  *
+ *   archive list | create | recrypt
+ *       See usage() at the end of this file.
+ *   archive entries | delete | add <archive>
+ *       Editing in place, on the zip container itself - see "editing in place"
+ *       below and zip_container.h.
+ *
  * The passphrase is read from stdin in full; a single trailing newline (and an
  * optional preceding CR) is stripped. Empty stdin means "no passphrase".
  *
@@ -47,14 +53,20 @@
  *   - anything else reaches main(), which reports it and exits 1.
  */
 
+#include <cerrno>
+#include <climits>
+#include <clocale>
+#include <csignal>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <ctime>
+#include <fcntl.h>
 #include <unistd.h>
 #include <sys/types.h>
 #include <sys/stat.h>
 
+#include <algorithm>
 #include <memory>
 #include <new>
 #include <optional>
@@ -66,6 +78,7 @@
 
 #include "archive.h"
 #include "archive_entry.h"
+#include "zip_container.h"
 
 namespace {
 
@@ -498,6 +511,18 @@ size_t utf8_seq_len(const unsigned char *s, size_t len)
         return 4;
     }
     return 0;
+}
+
+bool is_utf8(const char *s)
+{
+    size_t len = strlen(s);
+    for (size_t i = 0; i < len; ) {
+        size_t n = utf8_seq_len((const unsigned char *)s + i, len - i);
+        if (n == 0)
+            return false;
+        i += n;
+    }
+    return true;
 }
 
 /* Code point of the well-formed sequence at s (sl bytes, from utf8_seq_len). */
@@ -1253,6 +1278,32 @@ bool name_too_long_for_zip(struct archive_entry *e)
     return true;
 }
 
+/* libarchive converts names through the C library's character set, so without a
+ * UTF-8 locale it cannot decode a name flagged as UTF-8 at all: outside macOS,
+ * which it special-cases, every such entry came back with no name. Named here
+ * rather than taken from the environment, because an archive must not read
+ * differently under LANG=C. */
+bool use_utf8_locale()
+{
+    return setlocale(LC_CTYPE, "C.UTF-8") != nullptr ||
+           setlocale(LC_CTYPE, "UTF-8") != nullptr;     /* macOS */
+}
+
+/* archive_write_header, declaring the name's encoding truthfully. Under a UTF-8
+ * locale the zip writer flags every non-ASCII name as UTF-8, a legacy CP437 or
+ * Shift-JIS one included, and such an entry can then not be listed by name
+ * again. Those names go out under the C locale, which leaves the flag off. */
+int write_header(struct archive *w, struct archive_entry *e)
+{
+    const char *name = archive_entry_pathname(e);
+    if (name == nullptr || is_utf8(name))
+        return archive_write_header(w, e);
+    setlocale(LC_CTYPE, "C");
+    int r = archive_write_header(w, e);
+    use_utf8_locale();
+    return r;
+}
+
 /* Open a zip writer for <dst> with encryption <mode> ("aes256"|"zipcrypt"|"none")
  * and an in-memory passphrase. Fails closed: an encryption mode with no
  * passphrase, an unknown mode, or an encryption option the library rejects all
@@ -1342,7 +1393,7 @@ int cmd_recrypt(const char *src, const char *dst, const char *mode,
             rc = 1;
             break;
         }
-        if (archive_write_header(w.get(), e) != ARCHIVE_OK) {
+        if (write_header(w.get(), e) != ARCHIVE_OK) {
             fprintf(stderr, "archive: write header: %s%s\n", errstr(w.get()), errcause(w.get()));
             rc = 1;
             break;
@@ -1495,7 +1546,7 @@ int cmd_create(const char *dst, const char *manifest, const char *mode, const st
             rc = 1;
             break;
         }
-        if (archive_write_header(w.get(), e.get()) != ARCHIVE_OK) {
+        if (write_header(w.get(), e.get()) != ARCHIVE_OK) {
             fprintf(stderr, "archive: write header: %s%s\n", errstr(w.get()), errcause(w.get()));
             rc = 1;
             break;
@@ -1569,6 +1620,446 @@ int cmd_create(const char *dst, const char *manifest, const char *mode, const st
     return rc;
 }
 
+/* ---- editing in place: entries / delete / add ------------------------------ */
+
+/* These three work on the zip container itself (zip_container.h), not through
+ * libarchive's reader: entries that stay are copied byte for byte, so nothing
+ * is recompressed and an encrypted entry needs no password.
+ *
+ * Entries are addressed by their POSITION in the directory. Names cannot do it:
+ * the name libarchive reports is not always the one stored (it changes the
+ * Unicode normalization, adds a directory's slash, turns "\" into "/"), and two
+ * entries may share one. `entries` prints the positions together with a token
+ * for the state they were read from; `delete` and `add` refuse a stale token. */
+
+struct FdCloser {
+    int fd = -1;
+    explicit FdCloser(int f) : fd(f) {}
+    ~FdCloser() { if (fd >= 0) close(fd); }
+    FdCloser(const FdCloser &) = delete;
+    FdCloser &operator=(const FdCloser &) = delete;
+};
+
+/* The half-written replacement, for the signal handler. The applet's Cancel ends
+ * its handler, which reaches this process as SIGTERM, or as SIGPIPE on the next
+ * progress line; without the handler either would strand a file the size of the
+ * archive beside it. */
+char pending_path[PATH_MAX];
+
+extern "C" void remove_pending_and_exit(int sig)
+{
+    if (pending_path[0] != '\0')
+        unlink(pending_path);
+    _exit(128 + sig);
+}
+
+/* An archive being edited, and its replacement being written beside it. The
+ * original is not touched until commit() renames the replacement over it. */
+class Edit {
+public:
+    explicit Edit(const char *path)
+        : in_(open(path, O_RDONLY | O_CLOEXEC)), out_(-1)
+    {
+        if (in_.fd < 0 || fstat(in_.fd, &before_) != 0)
+            throw zip::IoError(std::string("cannot open the archive: ") + strerror(errno));
+        /* Resolved, so that a symlink to the archive stays one. */
+        std::unique_ptr<char, void (*)(void *)> real(realpath(path, nullptr), free);
+        if (!real)
+            throw zip::IoError(std::string("cannot resolve the archive's path: ") + strerror(errno));
+        path_ = real.get();
+        dir = zip::read_directory(in_.fd, 0, (uint64_t)before_.st_size);
+    }
+    ~Edit()
+    {
+        if (pending_path[0] != '\0') {
+            unlink(pending_path);
+            pending_path[0] = '\0';
+        }
+    }
+
+    void require_token(const std::string &token) const
+    {
+        if (token != dir.token)
+            throw zip::FormatError("the archive has changed since its entries were read");
+    }
+
+    bool is_archive_itself(const struct stat &st) const
+    {
+        return st.st_dev == before_.st_dev && st.st_ino == before_.st_ino;
+    }
+
+    void begin()
+    {
+        std::string name = path_.substr(0, path_.rfind('/') + 1) + ".zipedit-XXXXXX";
+        if (name.size() >= sizeof pending_path)
+            throw zip::IoError("the archive's path is too long");
+        std::vector<char> made(name.begin(), name.end());
+        made.push_back('\0');
+        /* Held back until the path is complete: in between, the handler would
+         * strand the file, or unlink whatever a half-copied path names. */
+        sigset_t ours, before;
+        sigemptyset(&ours);
+        for (int sig : { SIGINT, SIGTERM, SIGHUP, SIGPIPE }) {
+            sigaddset(&ours, sig);
+            signal(sig, remove_pending_and_exit);
+        }
+        sigprocmask(SIG_BLOCK, &ours, &before);
+        out_.fd = mkstemp(made.data());
+        int cause = errno;
+        if (out_.fd >= 0)
+            memcpy(pending_path, made.data(), made.size());
+        sigprocmask(SIG_SETMASK, &before, nullptr);
+        if (out_.fd < 0)
+            throw zip::IoError(std::string("cannot create a file beside the archive: ") + strerror(cause));
+        fchmod(out_.fd, before_.st_mode & 07777);
+        zip::copy_range(in_.fd, 0, dir.prefix, out_.fd);
+    }
+
+    int out_fd() const { return out_.fd; }
+    int in_fd() const { return in_.fd; }
+
+    uint64_t end() const
+    {
+        off_t at = lseek(out_.fd, 0, SEEK_END);
+        if (at < 0)
+            throw zip::IoError(std::string("cannot write the archive: ") + strerror(errno));
+        return (uint64_t)at;
+    }
+
+    /* Copy the entries <wanted> picks, in file order, and note where they land.
+     * Neighbors go in one piece: an archive of small files is one long copy. */
+    void copy_entries(const std::vector<bool> &wanted)
+    {
+        std::vector<size_t> order;
+        for (size_t i = 0; i < wanted.size(); i++)
+            if (wanted[i])
+                order.push_back(i);
+        std::sort(order.begin(), order.end(), [this](size_t a, size_t b) {
+            return dir.entries[a].offset < dir.entries[b].offset;
+        });
+        uint64_t at = end(), run_start = 0, run_length = 0;
+        for (size_t i : order) {
+            zip::Entry &e = dir.entries[i];
+            if (run_length > 0 && e.offset != run_start + run_length) {
+                zip::copy_range(in_.fd, run_start, run_length, out_.fd);
+                run_length = 0;
+            }
+            if (run_length == 0)
+                run_start = e.offset;
+            run_length += e.length;
+            e.offset = at;
+            at += e.length;
+        }
+        zip::copy_range(in_.fd, run_start, run_length, out_.fd);
+    }
+
+    /* Write the directory, check the result by reading it back, and put it in
+     * the original's place. */
+    void commit(const std::vector<zip::Entry> &entries)
+    {
+        zip::write_directory(out_.fd, end(), entries, dir.comment);
+        zip::Directory made = zip::read_directory(out_.fd, 0, end());
+        bool same = made.entries.size() == entries.size();
+        for (size_t i = 0; same && i < entries.size(); i++) {
+            const zip::Entry &a = made.entries[i], &b = entries[i];
+            same = a.name == b.name && a.crc == b.crc && a.offset == b.offset &&
+                   a.compressed == b.compressed && a.uncompressed == b.uncompressed;
+        }
+        if (!same)
+            throw zip::FormatError("the edited archive did not read back as written");
+        struct stat now;
+        if (stat(path_.c_str(), &now) != 0 || !is_archive_itself(now) ||
+            now.st_size != before_.st_size || now.st_mtime != before_.st_mtime) {
+            throw zip::FormatError("another program changed the archive");
+        }
+        if (fsync(out_.fd) != 0 || rename(pending_path, path_.c_str()) != 0)
+            throw zip::IoError(std::string("cannot replace the archive: ") + strerror(errno));
+        pending_path[0] = '\0';
+    }
+
+    zip::Directory dir;
+
+private:
+    FdCloser in_, out_;
+    struct stat before_;
+    std::string path_;
+};
+
+/* Runs an editing command; every failure leaves the archive as it was. */
+template <typename Body> int editing(Body body)
+{
+    try {
+        return body();
+    } catch (const zip::FormatError &ex) {
+        fprintf(stderr, "archive: %s\n", ex.what());
+        return 4;
+    } catch (const zip::IoError &ex) {
+        fprintf(stderr, "archive: %s\n", ex.what());
+        return 1;
+    }
+}
+
+/* The NUL-terminated fields of an edit request (stdin). */
+std::vector<std::string> split_fields(const std::string &s)
+{
+    std::vector<std::string> out;
+    for (size_t at = 0; at < s.size(); ) {
+        size_t nul = s.find('\0', at);
+        if (nul == std::string::npos)
+            throw zip::IoError("incomplete request");
+        out.push_back(s.substr(at, nul - at));
+        at = nul + 1;
+    }
+    return out;
+}
+
+size_t entry_index(const std::string &s, size_t count)
+{
+    char *stop = nullptr;
+    errno = 0;
+    unsigned long long v = strtoull(s.c_str(), &stop, 10);
+    if (s.empty() || s[0] < '0' || s[0] > '9' || *stop != '\0' || errno != 0 || v >= count)
+        throw zip::IoError("no such entry: " + s);
+    return (size_t)v;
+}
+
+/* The entries in directory order: a token, then per entry its flags, whether it
+ * is a directory, its stored name, and the name in its Unicode Path field, each
+ * NUL-terminated. All of it is from the entry's local header, as in `list`: an
+ * archive whose directory gives other names would otherwise have the wrong entry
+ * deleted. A name is cut at a NUL inside it, which is also all of it that
+ * libarchive reports. */
+int cmd_entries(const char *path)
+{
+    return editing([&] {
+        Edit edit(path);
+        put_field(edit.dir.token.c_str());
+        for (const zip::Entry &e : edit.dir.entries) {
+            put_field(std::to_string(e.local_flags).c_str());
+            put_field(e.is_directory() ? "1" : "0");
+            put_field(e.local_name.c_str());
+            put_field(e.unicode_name.c_str());
+        }
+        if (fflush(stdout) != 0 || ferror(stdout)) {
+            fprintf(stderr, "archive: entries: write failed\n");
+            return 1;
+        }
+        return 0;
+    });
+}
+
+/* delete: request = token, then the positions of the entries to remove. */
+int cmd_delete(const char *path, const std::string &request)
+{
+    return editing([&] {
+        std::vector<std::string> fields = split_fields(request);
+        if (fields.size() < 2)
+            throw zip::IoError("nothing to delete");
+        Edit edit(path);
+        edit.require_token(fields[0]);
+        std::vector<bool> keep(edit.dir.entries.size(), true);
+        for (size_t i = 1; i < fields.size(); i++)
+            keep[entry_index(fields[i], keep.size())] = false;
+        edit.begin();
+        edit.copy_entries(keep);
+        std::vector<zip::Entry> kept;
+        for (size_t i = 0; i < keep.size(); i++)
+            if (keep[i])
+                kept.push_back(edit.dir.entries[i]);
+        edit.commit(kept);
+        fprintf(stderr, "archive: deleted %zu entr%s\n", keep.size() - kept.size(),
+                keep.size() - kept.size() == 1 ? "y" : "ies");
+        return 0;
+    });
+}
+
+/* One item of an add request. */
+struct Addition {
+    std::string name;               /* in the archive */
+    std::string source;             /* on disk; empty = a folder implied by another item */
+    std::vector<size_t> replaces;   /* positions of the entries it takes the place of */
+    bool started = false;           /* it has an entry in the new part */
+    bool stored = false;            /* ... which is complete */
+};
+
+/* Append one item to <w>. False when the ITEM could not be read, which costs
+ * only that item; throws when the archive could not be written. */
+bool store_addition(struct archive *w, Addition &item, const Edit &edit, std::vector<char> &buf)
+{
+    auto skip = [&](const char *why) {
+        fprintf(stderr, "archive: could not add %s: %s\n", item.name.c_str(), why);
+        return false;
+    };
+    struct stat st {};
+    ArchiveEntryPtr e(archive_entry_new());
+    if (!e)
+        throw std::bad_alloc();
+    archive_entry_copy_pathname(e.get(), item.name.c_str());
+    FdCloser in(-1);
+    if (item.source.empty()) {
+        archive_entry_set_filetype(e.get(), AE_IFDIR);
+        archive_entry_set_perm(e.get(), 0755);
+        archive_entry_set_mtime(e.get(), time(nullptr), 0);
+    } else {
+        if (lstat(item.source.c_str(), &st) != 0)
+            return skip(strerror(errno));
+        if (S_ISREG(st.st_mode)) {
+            /* Opened before the entry is begun, and never through a link that
+             * took the file's place since the lstat. */
+            in.fd = open(item.source.c_str(), O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
+            if (in.fd < 0 || fstat(in.fd, &st) != 0)
+                return skip(strerror(errno));
+            if (!S_ISREG(st.st_mode))
+                return skip("it changed while it was being read");
+            if (edit.is_archive_itself(st))
+                return skip("it is this archive");
+            archive_entry_set_size(e.get(), st.st_size);
+        } else if (S_ISLNK(st.st_mode)) {
+            char target[PATH_MAX];
+            ssize_t n = readlink(item.source.c_str(), target, sizeof target);
+            if (n < 0)
+                return skip(strerror(errno));
+            if (n >= (ssize_t)sizeof target)
+                return skip("the link's target is too long");
+            archive_entry_copy_symlink(e.get(), std::string(target, (size_t)n).c_str());
+        } else if (!S_ISDIR(st.st_mode)) {
+            return skip("it is not a file, folder or link");
+        }
+        /* The type, permissions and date only: not who owns it on this machine. */
+        archive_entry_set_mode(e.get(), st.st_mode);
+        archive_entry_set_mtime(e.get(), st.st_mtime, 0);
+    }
+    if (name_too_long_for_zip(e.get()))
+        return skip("its name is too long");
+
+    auto must = [&](la_ssize_t r) {
+        if (r < ARCHIVE_OK)
+            throw zip::IoError(std::string("cannot write the archive: ") + errstr(w) + errcause(w));
+    };
+    must(write_header(w, e.get()));
+    item.started = true;
+    while (in.fd >= 0) {
+        ssize_t n = read(in.fd, buf.data(), buf.size());
+        if (n < 0 && errno == EINTR)
+            continue;
+        if (n < 0) {
+            /* Too late to take the entry back out of libarchive's stream; the
+             * caller leaves it out of the directory instead. */
+            int cause = errno;
+            must(archive_write_finish_entry(w));
+            return skip(strerror(cause));
+        }
+        if (n == 0)
+            break;
+        /* A file that grew is stored up to the size it was opened with. */
+        must(archive_write_data(w, buf.data(), (size_t)n));
+    }
+    must(archive_write_finish_entry(w));
+    return true;
+}
+
+/* add: request = token, then three fields per item: name in the archive, source
+ * path, and the positions it replaces, separated by commas. stdout gets one line
+ * per item, "added N" or "skipped N" with N its place in the request: a name
+ * could contain a newline and forge one. Exit 5 = some items were skipped. An
+ * entry whose replacement could not be read stays exactly as it was. */
+int cmd_add(const char *path, const std::string &request)
+{
+    return editing([&] {
+        std::vector<std::string> fields = split_fields(request);
+        if (fields.size() < 4 || fields.size() % 3 != 1)
+            throw zip::IoError("incomplete request");
+        Edit edit(path);
+        edit.require_token(fields[0]);
+        std::vector<bool> keep(edit.dir.entries.size(), true);
+        std::vector<Addition> items;
+        for (size_t i = 1; i < fields.size(); i += 3) {
+            Addition item;
+            item.name = fields[i];
+            item.source = fields[i + 1];
+            if (item.name.empty())
+                throw zip::IoError("an item has no name");
+            const std::string &list = fields[i + 2];
+            for (size_t at = 0; at < list.size(); ) {
+                size_t comma = std::min(list.find(',', at), list.size());
+                size_t index = entry_index(list.substr(at, comma - at), keep.size());
+                if (!keep[index])
+                    throw zip::IoError("two items replace the same entry");
+                keep[index] = false;
+                item.replaces.push_back(index);
+                at = comma + 1;
+            }
+            items.push_back(std::move(item));
+        }
+
+        edit.begin();
+        edit.copy_entries(keep);
+
+        /* libarchive writes a complete zip of its own behind the kept entries;
+         * its directory is then read back and merged into the new one. */
+        uint64_t added_at = edit.end();
+        std::vector<char> buf(1 << 18);
+        size_t skipped = 0;
+        bool anything = false;
+        {
+            ArchiveWritePtr w(archive_write_new());
+            if (!w)
+                throw std::bad_alloc();
+            archive_write_set_format_zip(w.get());
+            archive_write_set_bytes_in_last_block(w.get(), 1);
+            if (archive_write_open_fd(w.get(), edit.out_fd()) != ARCHIVE_OK)
+                throw zip::IoError(std::string("cannot write the archive: ") +
+                                   errstr(w.get()) + errcause(w.get()));
+            for (size_t i = 0; i < items.size(); i++) {
+                items[i].stored = store_addition(w.get(), items[i], edit, buf);
+                if (!items[i].stored)
+                    skipped++;
+                else if (!items[i].source.empty())
+                    anything = true;
+                printf("%s %zu\n", items[i].stored ? "added" : "skipped", i);
+                fflush(stdout);
+            }
+            if (archive_write_close(w.get()) != ARCHIVE_OK)
+                throw zip::IoError(std::string("cannot write the archive: ") +
+                                   errstr(w.get()) + errcause(w.get()));
+        }
+        if (!anything) {
+            fprintf(stderr, "archive: nothing was added\n");
+            return 1;
+        }
+        zip::Directory added = zip::read_directory(edit.out_fd(), added_at, edit.end());
+        if (ftruncate(edit.out_fd(), (off_t)added.start) != 0)
+            throw zip::IoError(std::string("cannot write the archive: ") + strerror(errno));
+
+        std::vector<zip::Entry> fresh;
+        std::vector<bool> restore(keep.size(), false);
+        size_t next = 0;
+        for (const Addition &item : items) {
+            if (item.started) {
+                if (next >= added.entries.size())
+                    throw zip::FormatError("the new entries did not read back as written");
+                if (item.stored)
+                    fresh.push_back(added.entries[next]);
+                next++;
+            }
+            if (!item.stored)
+                for (size_t index : item.replaces)
+                    restore[index] = true;
+        }
+        if (next != added.entries.size())
+            throw zip::FormatError("the new entries did not read back as written");
+        edit.copy_entries(restore);
+
+        std::vector<zip::Entry> all;
+        for (size_t i = 0; i < keep.size(); i++)
+            if (keep[i] || restore[i])
+                all.push_back(edit.dir.entries[i]);
+        all.insert(all.end(), fresh.begin(), fresh.end());
+        edit.commit(all);
+        return skipped > 0 ? 5 : 0;
+    });
+}
+
 /* ---- main ----------------------------------------------------------------- */
 
 int usage()
@@ -1591,7 +2082,14 @@ int usage()
         "  archive create  <dest.zip> [--manifest <file>] [--encrypt aes256|zipcrypt]\n"
         "                                                       # build zip from 'arcname<TAB>srcpath' lines (empty if no manifest)\n"
         "  archive recrypt <src> <dest.zip> --mode aes256|zipcrypt|none [--old-pwd-stdin] [--new-pwd-stdin]\n"
-        "                                                       # stdin: oldpw | newpw | oldpw NUL newpw\n");
+        "                                                       # stdin: oldpw | newpw | oldpw NUL newpw\n"
+        "  archive entries <archive>                            # a token, then flags,isdir,name,unicode-name per entry,\n"
+        "                                                       # as stored; every field NUL-terminated\n"
+        "  archive delete  <archive>                            # stdin, NUL-terminated: token, then entry positions (from 0)\n"
+        "  archive add     <archive>                            # stdin, NUL-terminated: token, then per item its name, its\n"
+        "                                                       # source path, and the entry positions it replaces (a,b,...);\n"
+        "                                                       # prints 'added N' or 'skipped N' per item\n"
+        "                                                       # delete and add leave other entries' bytes untouched\n");
     return 1;
 }
 
@@ -1613,7 +2111,11 @@ int run(int argc, char **argv)
         return cmd_list(argv[2], nul);
     }
 
-    /* Slurp stdin once - the only channel secrets travel on. */
+    if (strcmp(cmd, "entries") == 0)
+        return argc == 3 ? cmd_entries(argv[2]) : usage();
+
+    /* Slurp stdin once - the only channel secrets travel on, and the
+     * one an edit request arrives on: its paths may contain any byte but NUL. */
     const std::string sbuf = slurp_stdin();
 
     if (strcmp(cmd, "read") == 0) {
@@ -1651,6 +2153,10 @@ int run(int argc, char **argv)
         }
         return cmd_create(argv[2], manifest, mode, strip_passphrase(sbuf));
     }
+    if (strcmp(cmd, "delete") == 0)
+        return argc == 3 ? cmd_delete(argv[2], sbuf) : usage();
+    if (strcmp(cmd, "add") == 0)
+        return argc == 3 ? cmd_add(argv[2], sbuf) : usage();
     if (strcmp(cmd, "recrypt") == 0) {
         const char *mode = nullptr;
         bool oldf = false, newf = false;
@@ -1690,6 +2196,10 @@ int main(int argc, char **argv)
      * turns anything left into a diagnostic and exit 1 rather than a terminate()
      * with no message. */
     try {
+        if (!use_utf8_locale()) {
+            fprintf(stderr, "archive: this system has no UTF-8 locale\n");
+            return 1;
+        }
         return run(argc, argv);
     } catch (const std::bad_alloc &) {
         fprintf(stderr, "archive: out of memory\n");

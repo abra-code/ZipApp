@@ -4,15 +4,17 @@
 #
 # One helper lives in Zip.app/Contents/Helpers:
 #   * archive - built from the archive/ directory in this repo by archive/build.sh
-#               (clang++ against the system libarchive, universal by default).
+#               against the system libarchive.
 #               It is the app's entire zip engine: every read, list, extract,
-#               create, and recrypt in Contents/Resources/Scripts goes through it,
+#               create, add, delete and recrypt in Contents/Resources/Scripts goes
+#               through it,
 #               so the bundle without it does nothing at all.
 #
 # archive builds in seconds, so it is rebuilt every run unless --skip-build.
 #
-# Built UNIVERSAL (arm64 + x86_64) to match the app, so nothing is thinned.
-# Codesigning is delegated to codesign_applet.sh.
+# On macOS it is built UNIVERSAL (arm64 + x86_64) to match the app, so nothing is
+# thinned, and codesigning is delegated to codesign_applet.sh. On Linux it is built
+# for this machine and nothing is signed.
 #
 # Nothing else needs embedding: archive links the OS copy of libarchive rather
 # than bundling one, so Helpers holds the single binary and no license texts.
@@ -30,6 +32,8 @@ CONFIG="release"
 
 SCRIPT_DIR="$(cd "$(/usr/bin/dirname "$0")" >/dev/null 2>&1 && pwd)"
 ARCHIVE_DIR="$SCRIPT_DIR/archive"
+SYSTEM="$(/usr/bin/uname -s)"
+[ "$SYSTEM" = "Darwin" ] || DO_CODESIGN="no"
 
 while [ $# -gt 0 ]; do
     case "$1" in
@@ -90,12 +94,17 @@ fi
 # --debug run must not slip into a distribution build unnoticed. A binary thinned
 # to this machine's own arch runs fine here and fails on every other Mac, which is
 # the worst possible time to find out.
-_archs="$(/usr/bin/lipo -archs "$HELPERS_DIR/archive" 2>/dev/null)"
+_archs=""
 _universal="no"
+if [ "$SYSTEM" = "Darwin" ]; then
+    _archs="$(/usr/bin/lipo -archs "$HELPERS_DIR/archive" 2>/dev/null)"
+fi
 case " $_archs " in
     *" arm64 "*) case " $_archs " in *" x86_64 "*) _universal="yes" ;; esac ;;
 esac
-if [ "$_universal" = "yes" ]; then
+if [ "$SYSTEM" != "Darwin" ]; then
+    echo "  Embedded archive: $(/usr/bin/uname -m)"
+elif [ "$_universal" = "yes" ]; then
     echo "  Embedded archive: universal ($_archs)"
 elif [ "$DO_BUILD" = "yes" ] && [ "$CONFIG" = "release" ]; then
     # A release build that came out thinned is a build-system fault, not something
@@ -142,14 +151,14 @@ esac
 # feature. Keep in step with the ARCHIVE_BIN / ARCHIVE_TOOL call sites in
 # ziptool.py and lib_zip.py.
 _missing=""
-for _verb in read extract list create recrypt; do
+for _verb in read extract list create recrypt entries add delete; do
     case "$_usage" in
         *"archive $_verb"*) ;;
         *) _missing="$_missing $_verb" ;;
     esac
 done
 [ -z "$_missing" ] || fail "embedded archive is missing verbs the app calls:$_missing - wrong or old build?"
-echo "  ${GREEN}Verify OK${RESET}: all 5 verbs the app calls are present"
+echo "  ${GREEN}Verify OK${RESET}: all 8 verbs the app calls are present"
 
 # Capability spot-checks: flags the app EMITS. A verb existing is not enough - an
 # embedded binary predating one of these fails at runtime with an unknown-option
@@ -215,9 +224,23 @@ elif ! printf 'round-trip-pw' | "$ARCHIVE_BIN" recrypt "$_tmp/t.zip" "$_tmp/enc.
     _step="recrypt"
 elif [ "$(printf 'round-trip-pw' | "$ARCHIVE_BIN" read "$_tmp/enc.zip" a.txt 2>/dev/null)" != "zip round trip" ]; then
     _step="encrypted read"
+# Add and delete on the ENCRYPTED copy, without its password: the untouched entry
+# has to decrypt afterwards.
+elif ! _token="$("$ARCHIVE_BIN" entries "$_tmp/enc.zip" 2>/dev/null | /usr/bin/tr '\0' '\n' | /usr/bin/head -n 1)" || [ -z "$_token" ]; then
+    _step="entries"
+elif ! printf '%s\0b.txt\0%s\0\0' "$_token" "$_tmp/a.txt" | "$ARCHIVE_BIN" add "$_tmp/enc.zip" >/dev/null 2>&1; then
+    _step="add"
+elif [ "$(printf 'round-trip-pw' | "$ARCHIVE_BIN" read "$_tmp/enc.zip" b.txt 2>/dev/null)" != "zip round trip" ]; then
+    _step="add"
+elif ! _token="$("$ARCHIVE_BIN" entries "$_tmp/enc.zip" 2>/dev/null | /usr/bin/tr '\0' '\n' | /usr/bin/head -n 1)" || [ -z "$_token" ]; then
+    _step="entries"
+elif ! printf '%s\0001\0' "$_token" | "$ARCHIVE_BIN" delete "$_tmp/enc.zip" >/dev/null 2>&1; then
+    _step="delete"
+elif [ "$(printf 'round-trip-pw' | "$ARCHIVE_BIN" read "$_tmp/enc.zip" a.txt 2>/dev/null)" != "zip round trip" ]; then
+    _step="delete"
 fi
 [ -z "$_step" ] || fail "embedded archive failed the $_step round trip - the helper does not work in the bundle."
-echo "  ${GREEN}Verify OK${RESET}: create/list/read/extract/recrypt round trip passes"
+echo "  ${GREEN}Verify OK${RESET}: create/list/read/extract/recrypt/add/delete round trip passes"
 
 echo
 echo "  ${GREEN}Done.${RESET} $(basename "$APP_BUNDLE") is ready."

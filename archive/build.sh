@@ -1,92 +1,122 @@
 #!/bin/bash
-# build.sh - build the archive helper.
+# build.sh - build the archive helper, on macOS or Linux.
 #
 #   ./build.sh            same as 'release'
-#   ./build.sh release    universal (arm64 + x86_64), -Os, local symbols stripped
-#   ./build.sh debug      native arch only, -O0 -g, unstripped, with a .dSYM
+#   ./build.sh release    macOS: universal (arm64 + x86_64); Linux: this machine's
+#                         architecture. -Os, local symbols stripped
+#   ./build.sh debug      native arch only, -O0 -g (macOS: with a .dSYM)
+#   ./build.sh sanitize   native arch only, with the address and undefined
+#                         behavior sanitizers, for the tests
 #
 # Output:
-#   build/release/archive
-#   build/debug/archive   (archive.o and archive.dSYM land beside it)
+#   build/<configuration>/archive
 #
 # This builds the tool and nothing else. Embedding it into an applet is
 # ../update_zip.sh's job; nothing here knows that an app bundle exists.
 #
-# archive links the system libarchive via the SDK's libarchive.tbd stub. No public
-# archive.h ships in the SDK, so libarchive's own headers are vendored next to
-# the source; they carry extern "C" guards, so C++ includes them unchanged.
-set -e
+# archive links the system libarchive. Neither the macOS SDK nor a Linux system
+# without the development package has its headers, so libarchive's own are
+# vendored next to the source; they carry extern "C" guards, so C++ includes them
+# unchanged. On Linux the library is linked by its file name for the same reason:
+# the libarchive.so name that -larchive looks for is in the development package.
 
-CONFIG="${1:-release}"
-case "$CONFIG" in
-    release|debug)
+config="${1:-release}"
+case "$config" in
+    release|debug|sanitize)
         ;;
-    install)
-        echo "build.sh no longer installs anything." >&2
-        echo "Run ../update_zip.sh to build the helper and embed it in Zip.app." >&2
-        exit 1 ;;
     -h|--help)
-        echo "Usage: $0 [release|debug]"
+        echo "Usage: $0 [release|debug|sanitize]"
         echo
-        echo "  release  universal arm64 + x86_64, -Os, local symbols stripped (default)"
-        echo "  debug    native arch only, -O0 -g, unstripped, with a .dSYM"
+        echo "  release   -Os, stripped; universal on macOS (default)"
+        echo "  debug     native arch only, -O0 -g, unstripped"
+        echo "  sanitize  native arch only, address and undefined behavior sanitizers"
         exit 0 ;;
     *)
-        echo "Unknown argument: $CONFIG (expected 'release' or 'debug')" >&2
+        echo "Unknown argument: $config (expected 'release', 'debug' or 'sanitize')" >&2
         exit 1 ;;
 esac
 
-HERE="$(cd "$(dirname "$0")" && pwd)"
-SRC="$HERE/archive.cpp"
-OUTDIR="$HERE/build/$CONFIG"
-OUT="$OUTDIR/archive"
-SDK="$(xcrun --show-sdk-path)"
+fail() {
+    echo "build.sh: $*" >&2
+    exit 1
+}
 
-COMPILE_FLAGS=(-std=c++17 -Wall -Wextra -mmacosx-version-min=14.6 -isysroot "$SDK" -I"$HERE")
-LINK_FLAGS=(-mmacosx-version-min=14.6 -isysroot "$SDK" -larchive)
+here="$(CDPATH= cd -P -- "$(/usr/bin/dirname "$0")" && pwd)"
+[ -n "$here" ] || fail "cannot find the source folder"
+sources=("$here/archive.cpp" "$here/zip_container.cpp")
+out_dir="$here/build/$config"
+out="$out_dir/archive"
+system="$(/usr/bin/uname -s)"
 
-mkdir -p "$OUTDIR"
-rm -f "$OUT" "$OUTDIR/archive.o"
-rm -rf "$OUT.dSYM"
+/bin/mkdir -p "$out_dir" || fail "cannot create $out_dir"
+/bin/rm -f "${out:?}" || fail "cannot remove the previous $out"
 
-if [ "$CONFIG" = "release" ]; then
-    echo "Compiling archive (release, universal arm64 + x86_64)..."
+flags=(-std=c++17 -Wall -Wextra "-I$here")
+case "$config" in
     # -Os rather than -O2: everything expensive - deflate, AES, the zip reader -
-    # happens inside the system libarchive, so this translation unit is argument
-    # handling and stream pumping. The smaller code costs nothing measurable and
-    # cuts __text by about 14%.
-    #
-    # -Wl,-x strips local symbols during the LINK, not afterwards. We ad-hoc sign
-    # below, and running strip(1) on an already-signed binary invalidates the
-    # signature. This is the equivalent of Xcode's "Non-Global Symbols" strip
-    # style: _main and the undefined imports stay, the mangled names of every
-    # internal helper go.
-    clang++ -arch arm64 -arch x86_64 \
-        "${COMPILE_FLAGS[@]}" \
-        -Os -DNDEBUG \
-        -Wl,-x \
-        -larchive \
-        -o "$OUT" "$SRC"
+    # happens inside the system libarchive, so this is argument handling and
+    # copying.
+    release) flags+=(-Os -DNDEBUG) ;;
+    debug) flags+=(-O0 -g) ;;
+    sanitize) flags+=(-O1 -g -fsanitize=address,undefined -fno-sanitize-recover=undefined) ;;
+esac
+
+if [ "$system" = "Darwin" ]; then
+    compiler=/usr/bin/clang++
+    sdk="$(/usr/bin/xcrun --show-sdk-path)"
+    [ -d "$sdk" ] || fail "no macOS SDK: install the Xcode command line tools"
+    flags+=(-mmacosx-version-min=14.6 -isysroot "$sdk")
+    archs=("$(/usr/bin/uname -m)")
+    if [ "$config" = "release" ]; then
+        archs=(arm64 x86_64)
+    fi
+    link=(-larchive)
+    # Local symbols are stripped during the LINK: running strip(1) on a signed
+    # binary would invalidate its signature.
+    if [ "$config" = "release" ]; then
+        link+=(-Wl,-x)
+    fi
 else
-    ARCH="$(uname -m)"
-    echo "Compiling archive (debug, $ARCH)..."
-    # Compile and link as two steps on purpose. A one-shot "clang++ -g archive.cpp
-    # -o archive" builds through a temporary object file that the driver deletes
-    # before it returns, leaving the binary's debug map pointing at a path that no
-    # longer exists. Such a build is still debuggable - the driver covers for it by
-    # auto-running dsymutil - but only through the .dSYM, with the debug map
-    # permanently broken. Keeping archive.o beside the binary makes both routes
-    # work and leaves a real object file to re-run dsymutil against.
-    #
-    # Native arch only: a debug build exists to be run under lldb on this machine,
-    # and building the second slice just doubles the wait.
-    clang++ -arch "$ARCH" "${COMPILE_FLAGS[@]}" -O0 -g -c -o "$OUTDIR/archive.o" "$SRC"
-    clang++ -arch "$ARCH" "${LINK_FLAGS[@]}" -o "$OUT" "$OUTDIR/archive.o"
-    dsymutil "$OUT"
+    compiler=/usr/bin/g++
+    if [ ! -x "$compiler" ]; then
+        compiler=/usr/bin/clang++
+    fi
+    [ -x "$compiler" ] || fail "no C++ compiler: install g++ (Debian, Ubuntu) or gcc-c++ (Fedora)"
+    archs=("$(/usr/bin/uname -m)")
+    link=(-l:libarchive.so.13)
+    # The C++ runtime goes in, so that the helper needs only libarchive and the
+    # C library of the system it runs on.
+    if [ "$config" = "release" ]; then
+        link+=(-s -static-libstdc++ -static-libgcc)
+    fi
 fi
 
-echo "Codesigning (ad-hoc)..."
-codesign --force --timestamp=none --sign - "$OUT"
+echo "Compiling archive ($config, ${archs[*]})..."
+if [ "$system" = "Darwin" ]; then
+    for arch in "${archs[@]}"; do
+        flags+=(-arch "$arch")
+    done
+fi
+if [ "$config" = "release" ]; then
+    "$compiler" "${flags[@]}" "${sources[@]}" "${link[@]}" -o "$out" || fail "the build failed"
+else
+    # Compile and link as two steps on purpose: a one-shot build deletes its
+    # object files, which leaves the debug information pointing at nothing.
+    objects=()
+    for source in "${sources[@]}"; do
+        object="$out_dir/$(/usr/bin/basename "$source" .cpp).o"
+        "$compiler" "${flags[@]}" -c "$source" -o "$object" || fail "compiling $source failed"
+        objects+=("$object")
+    done
+    "$compiler" "${flags[@]}" "${objects[@]}" "${link[@]}" -o "$out" || fail "linking failed"
+fi
 
-echo "Built: $OUT"
-file "$OUT"
+if [ "$system" = "Darwin" ]; then
+    if [ "$config" != "release" ]; then
+        /usr/bin/dsymutil "$out" || fail "dsymutil failed"
+    fi
+    echo "Codesigning (ad-hoc)..."
+    /usr/bin/codesign --force --timestamp=none --sign - "$out" || fail "signing failed"
+fi
+
+echo "Built: $out"

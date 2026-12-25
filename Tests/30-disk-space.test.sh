@@ -3,7 +3,7 @@
 # and saving.
 #
 # Compressing does not free space, it consumes it: the archive is written in
-# full before anything is deleted, and Info-ZIP rewrites through a temp file
+# full before anything is deleted, and the helper rewrites through a temp file
 # beside it, so the volume briefly holds a second copy. Doing that on a Mac
 # already close to full is a system problem rather than a Zip problem, and the
 # applet has no business being the thing that tips it over without saying so.
@@ -115,34 +115,25 @@ section "5. what the preflight counts, asked of ziptool directly"
 # The applet-level sections above prove the question gets asked. This one is
 # about the NUMBER, which they cannot see: the peak an add really needs is more
 # than the sources.
-space_tree="$(make_source_tree Counted)"
 space_archive="$OMCTEST_WORK/counted.zip"
 /bin/rm -f "$space_archive"
 # 8192 bytes of archive standing in for a large existing one.
 /usr/bin/python3 -c "open('$space_archive','wb').write(b'PK\x05\x06' + b'\0' * 8189)"
-# Info-ZIP rewrites an archive through a temp file beside it, so the volume
+# The helper rewrites an archive through a temp file beside it, so the volume
 # holds the new archive AND the old one at once. Counting only the sources let
 # a one-byte addition to a 40 GB archive pass a check that the rewrite then
 # blew straight through.
 check "the existing archive is counted" "yes" \
-    "$(ziptool_eval 'str(sum(n for _p, n in _space_requirements(ARGV[0], 1000, [ARGV[1]]).values()) >= 1000 + 8192).lower().replace("true","yes").replace("false","no")' \
-        "$space_archive" "$space_tree")"
+    "$(ziptool_eval '"yes" if _space_required(ARGV[0], 1000) >= 1000 + 8192 else "no"' "$space_archive")"
 # Positive control for the line above: with no archive on disk there is nothing
 # to rewrite, so the requirement is the sources alone. If the check above passed
 # because the helper always returns something large, this one fails.
 /bin/rm -f "$space_archive"
 check "and nothing extra when there is none" "yes" \
-    "$(ziptool_eval 'str(sum(n for _p, n in _space_requirements(ARGV[0], 1000, [ARGV[1]]).values()) == 1000).lower().replace("true","yes").replace("false","no")' \
-        "$space_archive" "$space_tree")"
-# Same-volume sources hardlink into staging and cost nothing there; only a
-# cross-device add has to copy them. Asked about the real staging dir, which is
-# the volume the applet would actually use.
-check "same-volume sources cost no staging" "no" \
-    "$(ziptool_eval 'str(_sources_cross_device(ARGV[0], [ARGV[1]])).lower().replace("true","yes").replace("false","no")' \
-        "$OMCTEST_WORK" "$space_tree")"
+    "$(ziptool_eval '"yes" if _space_required(ARGV[0], 1000) == 1000 else "no"' "$space_archive")"
 # A headroom of 0 disables the check whatever the numbers say.
 check "headroom 0 disables it"          "" \
-    "$(ziptool_eval '_space_shortfall(ARGV[0], 10**15, [ARGV[1]], 0)' "$space_archive" "$space_tree")"
+    "$(ziptool_eval '_space_shortfall(ARGV[0], 10**15, 0)' "$space_archive")"
 
 section "cumulative: the window never wrote to a view id it does not declare"
 check "no undeclared ids"                     ""  "$(ui_unknown_writes)"

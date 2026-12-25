@@ -1,6 +1,6 @@
 #!/bin/sh
 # Tests/20-progress.test.sh - the feedback a long operation owes the user, and
-# the outcome an add reports when the zip tool only half succeeds.
+# the outcome an add reports when some items cannot be read.
 #
 # Both come from the same report: compressing a 4.1 GB folder ran for minutes
 # with the window showing "No archive open" and an unchanged status line, and
@@ -9,8 +9,8 @@
 #
 # What is pinned here: that the applet says what it is doing before it starts,
 # that it drives the status-row progress bar while it works and retires it
-# afterwards, and that an add whose zip tool exits non-zero is judged by what
-# reached the archive rather than by the exit code.
+# afterwards, and that an add which could not read every item keeps and reports
+# the ones it did.
 #
 # Not covered: how any of it LOOKS. The harness records what was pushed toward
 # the window, not what was drawn.
@@ -73,29 +73,21 @@ check_status "the handler succeeded"       0
 check "the folder is in the archive"       "yes" "$(zip_has "$(work)" Sources/a.txt)"
 check "including its nested member"        "yes" "$(zip_has "$(work)" Sources/sub/b.txt)"
 check "dirty from the start"               "1"   "$(dirty)"
-# The two phases the user waits through. Both report; neither used to.
-check "it reported staging progress"       "1"   "$(ui_calls "Preparing.*items")"
-check "and compression progress"           "1"   "$(ui_calls "Compressing.*items")"
+check "it reported compression progress"   "1"   "$(ui_calls "Compressing.*items")"
 # The half of the message that changes width lives in its own label to the RIGHT
 # of the indicator, so nothing that grows can move the bar. Everything to the
 # bar's left is one fixed string per phase.
-# Twice, once per phase: this fixture is small enough that each phase reports
-# only its closing line. Two rather than one is also what says the compression
-# phase reported at all.
-check "the changing half is kept apart"    "2"   "$(ui_calls "\b$ID_PROGRESS_DETAIL.100%")"
+# Once: this fixture is small enough that only the closing line is reported.
+check "the changing half is kept apart"    "1"   "$(ui_calls "\b$ID_PROGRESS_DETAIL.100%")"
 check "and cleared when the work ends"     ""    "$(ui_value $ID_PROGRESS_DETAIL)"
-# Filled once per counted phase: this fixture is far below ADD_PROGRESS_EVERY,
-# so each phase reports only its closing line. Two rather than one is the
-# assertion that matters - on a percentage-only throttle the compression phase
-# pushed nothing, because staging had already left the counter at 100. Matched
-# on the FULL value, so the zeroes every raise of the bar writes cannot stand in
-# for a phase that never reported.
-check "the bar filled once per phase"      "2"   "$(ui_calls "$ID_PROGRESS_BAR.omc_set_state progress 1[.]0")"
+# Matched on the FULL value, so the zeroes every raise of the bar writes cannot
+# stand in for a phase that never reported.
+check "the bar was filled"                 "1"   "$(ui_calls "$ID_PROGRESS_BAR.omc_set_state progress 1[.]0")"
 check "and it is down at the end"          "0"   "$(ui_visible $ID_PROGRESS_BAR)"
 check "with the closing status"            "New archive from Sources - Save to keep it." \
                                            "$(ui_value $ID_STATUS)"
 
-section "4. an add the zip tool half completes keeps what landed"
+section "4. an add that cannot read every item keeps what landed"
 reset_document
 ui_reset
 alerts_reset
@@ -105,10 +97,8 @@ partial_tree="$(make_source_tree Partial unreadable)"
 omc_object "$partial_tree"
 omc_run Zip.main
 check_status "the handler succeeded"       0
-# Info-ZIP exits non-zero because it cannot open locked.txt, having stored
-# everything else. The old code read that exit code alone and threw the whole
-# add away with "Could not add the selected items", which was false twice over:
-# the items were added, and it named no cause.
+# locked.txt cannot be opened; everything else can. Reporting that as a failed
+# add would be false twice over: the items were added, and it names no cause.
 check "the readable members are stored"    "yes" "$(zip_has "$(work)" Partial/a.txt)"
 check "and the nested one too"             "yes" "$(zip_has "$(work)" Partial/sub/b.txt)"
 check "the unreadable one is not"          "no"  "$(zip_has "$(work)" Partial/locked.txt)"
@@ -144,7 +134,7 @@ check "a line that merely contains one does not" "(None, 'plain')" \
     "$(zip_eval '_model_facts(ARGV[0].encode())' 'stored as: entries 4
 about encryption encrypted')"
 
-section "6. an update the zip tool could not read is never called stored"
+section "6. an update that could not be read is never called stored"
 reset_document
 ui_reset
 alerts_reset
@@ -153,7 +143,7 @@ upd_tree="$(make_source_tree Updated)"
 omc_object "$upd_tree"
 omc_run Zip.main
 check "the first add stored the content"  "one" "$(zip_content "$(work)" Updated/a.txt)"
-# Replace that file with different content the zip tool cannot read, and add the
+# Replace that file with different content that cannot be read, and add the
 # folder again - an UPDATE of an entry the archive already holds.
 printf 'replacement\n' > "$upd_tree/a.txt"
 /bin/chmod 000 "$upd_tree/a.txt"
@@ -163,11 +153,8 @@ omc_dialog_answer choose_object "$upd_tree"
 omc_run Zip.add.files
 /bin/chmod 644 "$upd_tree/a.txt"
 check_status "the handler succeeded"      0
-# Info-ZIP keeps the existing entry and rewrites its header to the NEW size, so
-# the listing is indistinguishable from a real update - the name is there and
-# the size is right, and only the bytes disagree. Verifying by name (and even by
-# size) called this a complete add and said nothing. zip's own "will just copy
-# entry over" is the evidence, and this is the check that it is being read.
+# The existing entry stays as it was. The name being there proves nothing about
+# whose content it holds, so the bytes are compared.
 check "the old bytes are still in there"  "one" "$(zip_content "$(work)" Updated/a.txt)"
 check "so the user is told, not thanked"  "1"   "$(alerts_mention 'could not be added')"
 # Positive control: the same archive, the same helper, an entry that WAS written.

@@ -18,7 +18,7 @@ Open a zip from Finder (double-click / Open With), by dropping it on the window,
 | Requirement | Notes |
 |---|---|
 | macOS 14.6+ | Sonoma minimum |
-| No external dependencies | Uses the system `zip`, `unzip`, and `tar` (libarchive) tools, an embedded Python 3 runtime, and the bundled `archive` helper. Nothing to install. |
+| No external dependencies | Uses the system `libarchive` library, an embedded Python 3 runtime, and the bundled `archive` helper. Nothing to install. |
 
 ---
 
@@ -47,7 +47,7 @@ The `archive` helper links the same system `libarchive` that backs `bsdtar` and 
 
 | Helper | Location | Purpose |
 |---|---|---|
-| archive | `Contents/Helpers/archive` | Reads and extracts encrypted (AES / ZipCrypto) zip entries via libarchive, taking the passphrase on stdin; source in `archive/` |
+| archive | `Contents/Helpers/archive` | Does all the zip work: lists, reads, extracts, creates and encrypts through libarchive, and adds and deletes entries in place; source in `archive/` |
 
 The bundled binary and the embedded Python runtime are not committed to the repository (`Contents/Helpers/` and `Contents/Library/Python` are gitignored). Build the helper, embed it, and re-sign the app in one step with:
 
@@ -61,18 +61,16 @@ The bundled binary and the embedded Python runtime are not committed to the repo
 
 | Tool | Role |
 |---|---|
-| `zip` (Info-ZIP) | Create, add, delete entries; ZipCrypto encryption |
-| `unzip` (Info-ZIP) | List, extract, test, decrypt |
-| `tar` (libarchive) | AES-capable extraction backend |
-| `ditto` | Finder-style archives |
-| Embedded Python 3 | Robust listing, encryption probing, and safe path handling |
-| `archive` (bundled) | In-memory-passphrase encrypted reads/extracts |
+| `archive` (bundled) | Every operation on the archive, with passphrases passed in memory. Adding and deleting copy the other entries byte for byte, so nothing is recompressed |
+| `libarchive` (system) | Compression, encryption, reading and extraction, linked by `archive` |
+| Embedded Python 3 | The archive model, naming, and safe path handling |
+| `file` | The kind shown for a selected entry |
 
 ---
 
 ## Architecture
 
-Zip is an OMC 5.1 applet. The OMC framework handles the app lifecycle, the document window, file/folder dialogs, drag-and-drop, and sheets (password prompt, encryption). The UI is defined declaratively in ActionUI JSON, and command routing is declared in `Contents/Resources/Command.json`. All business logic runs as Python 3 scripts in `Contents/Resources/Scripts/`, with shared helpers in `lib_zip.py` and archive operations centralized in `ziptool.py` (which routes encrypted reads through the `archive` helper).
+Zip is an OMC 5.1 applet. The OMC framework handles the app lifecycle, the document window, file/folder dialogs, drag-and-drop, and sheets (password prompt, encryption). The UI is defined declaratively in ActionUI JSON, and command routing is declared in `Contents/Resources/Command.json`. All business logic runs as Python 3 scripts in `Contents/Resources/Scripts/`, with shared helpers in `lib_zip.py` and archive operations centralized in `ziptool.py` (which runs the `archive` helper).
 
 ---
 

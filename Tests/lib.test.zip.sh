@@ -20,6 +20,10 @@
 
 TEST_HELPERS="$OMCTEST_TESTS/helpers"
 
+# The low-space question depends on how full the machine running the tests is, and
+# an unexpected alert shifts every alert count. Off unless a test turns it on.
+omctest_setvar ZIP_DISK_HEADROOM_GB 0
+
 # --- Where the applet keeps things --------------------------------------------
 
 # lib_zip.py: DOCUMENT_UUID = PARENT_UUID or WINDOW_UUID. Factored out because
@@ -180,8 +184,8 @@ make_sample_zip() { # [name, default Sample.zip] -> prints the archive path
 }
 
 # A source FOLDER to compress, which is what the add path actually takes. The
-# unreadable member is the point of the second form: Info-ZIP exits non-zero when
-# it cannot open a file, having stored every other one, and the applet has to
+# unreadable member is the point of the second form: the add cannot open that
+# file, having stored every other one, and the applet has to
 # report that as the partial result it is rather than as a total failure.
 make_source_tree() { # <name> [unreadable] -> prints the folder path
     local tree_name="$1"

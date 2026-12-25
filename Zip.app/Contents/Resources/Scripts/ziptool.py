@@ -16,8 +16,9 @@ Design notes:
   * All archive reading/extraction/creation goes through the native libarchive
     helper (Contents/Helpers/archive) - this file no longer uses Python's stdlib
     zipfile. The helper handles plain, ZipCrypto, and WinZip-AES uniformly.
-  * In-place mutation uses Info-ZIP: add via /usr/bin/zip (staging dir), delete via
-    /usr/bin/zip -d. libarchive cannot modify in place without a full rewrite.
+  * add and delete are the helper's own container edits: entries that stay are
+    copied byte for byte, so nothing is recompressed and an encrypted entry needs
+    no password. Entries are addressed by position, never by name or pattern.
   * The "list" model is cached to a TSV by the caller; "level"/"find" read that TSV
     so navigation/filtering never re-opens the archive.
   * Passwords are only ever read from stdin (--pwd-stdin) and forwarded to the
@@ -83,8 +84,7 @@ def progress_line(verb, n, total):
     """One 'Verb file N of M' line for OMC's DETERMINATE_COUNTER.
 
     `total` is clamped up to `n`: a count must never exceed its own range, and
-    the two are measured separately (items staged vs. entries Info-ZIP reports
-    storing), so they can legitimately disagree by a few."""
+    and OMC draws nothing sensible for one that does."""
     print("%s file %d of %d" % (verb, n, max(total, n)))
     sys.stdout.flush()
 
@@ -101,7 +101,7 @@ def eprint(*a):
 
 def _msg(b):
     """Decode a subprocess's output for display. Never text=True on anything that
-    echoes an entry name: Info-ZIP prints the names it deletes, and a legacy
+    echoes an entry name: the helper names the items it skips, and a legacy
     CP437 / Shift-JIS name is not valid UTF-8, so a strict decode raises
     UnicodeDecodeError - which turned a delete that had actually SUCCEEDED into a
     reported failure."""
@@ -134,12 +134,9 @@ def _archive_list(archive, raw=False):
     cipher); ad is "1" for a "._*" file confirmed (or, when encrypted, presumed)
     to be an AppleDouble sidecar. Readable without a password.
 
-    raw=True skips OUR normalization (stripping a leading "./") so mutation can
-    address entries closer to their stored name. It is NOT a stored-name oracle:
-    libarchive itself still rewrites some names on the way out - a directory
-    entry stored without a trailing slash is reported with one, and a "\\" in a
-    name with no "/" is reported as "/" (a DOS-path heuristic). Callers must
-    verify the effect of a mutation rather than assume the name matched."""
+    raw=True skips OUR normalization (stripping a leading "./"), so a listed name
+    can be matched to its entry. It is not the stored name: libarchive rewrites
+    some names on the way out, as _listed_key describes."""
     # --nul: six NUL-terminated fields per record. The TSV form cannot represent
     # a name containing a tab (field split, name truncated) or a newline (record
     # split into two phantom rows), and both are legal in a zip. A pathname
@@ -506,14 +503,6 @@ def needs_repair(s):
                for ch in s)
 
 
-def unstorable(s):
-    """True when the filesystem will REFUSE this name outright (EILSEQ), rather
-    than it merely being awkward for us. TAB, CR and LF are perfectly storable
-    on APFS - we fold them for our own protocols' sake - so they do not count
-    here. Bytes that are not well-formed UTF-8, and noncharacters, do."""
-    return any("\ud800" <= ch <= "\udfff" or _is_noncharacter(ch) for ch in s)
-
-
 def repair_path(p):
     return "/".join(repair_component(c) for c in p.split("/"))
 
@@ -837,7 +826,7 @@ def _additions_from_sources(sources, prefix, progress=False):
                     full = os.path.join(root, fn)
                     rel = os.path.relpath(full, parent)   # keeps 'base/...'
                     pairs.append((full, prefix + rel.replace(os.sep, "/")))
-                    total_bytes += _staged_size(full) or 0
+                    total_bytes += _size_on_disk(full)
                 for d in dirs:
                     full = os.path.join(root, d)
                     if os.path.islink(full):
@@ -845,28 +834,28 @@ def _additions_from_sources(sources, prefix, progress=False):
                         pairs.append((full, prefix + rel.replace(os.sep, "/")))
                 # An empty directory has no file to imply it, so without this it
                 # vanished from the archive and the add still reported success.
-                # Staging recreates the directory and Info-ZIP stores it, which
-                # matters for project trees and bundles that rely on the shape.
+                # That matters for project trees and bundles that rely on the shape.
                 if not dirs and not files:
                     rel = os.path.relpath(root, parent)
                     pairs.append((root, prefix + rel.replace(os.sep, "/")))
         else:
             pairs.append((src, prefix + base))
             if not os.path.islink(src):
-                total_bytes += _staged_size(src) or 0
+                total_bytes += _size_on_disk(src)
     # The byte total is what the space preflight judges: it is the archive's
     # worst case, the size it would come to if nothing compressed at all.
     return pairs, total_bytes
 
 
 def _fold(s):
-    """Key under which the STAGING FILESYSTEM considers two names the same.
+    """Key under which this system's usual filesystem considers two names the same.
 
-    Staging happens on APFS, which is case- and normalization-insensitive, so a
-    byte-exact comparison misses collisions the filesystem will not - and the
-    loser of such a collision is written THROUGH a staged hardlink, straight
-    into the user's original file (see cmd_add)."""
-    return unicodedata.normalize("NFC", s).casefold()
+    macOS volumes normally ignore case, so two added files differing only in it
+    ("A.txt" and "a.txt", from a volume that keeps them apart) would overwrite
+    each other when extracted; the second gets a counter instead. Linux
+    filesystems keep both, so there both names are stored as they are."""
+    s = unicodedata.normalize("NFC", s)
+    return s.casefold() if sys.platform == "darwin" else s
 
 
 def _unique_arc(prefix, cand, batch, existing, is_dir):
@@ -891,7 +880,7 @@ def _unique_arc(prefix, cand, batch, existing, is_dir):
 
 def _resolve_arcnames(pairs, prefix, archive):
     """Decide the archive name every source lands under, so that no two sources
-    can ever be staged at the same path.
+    ever share one.
 
     Two jobs, one rule:
 
@@ -903,9 +892,7 @@ def _resolve_arcnames(pairs, prefix, archive):
       assigned to something else. That covers the fold, which is lossy
       ("a<TAB>b.txt" and "a b.txt" are two files with one folded name), and the
       plainer case of two sources sharing a basename ("X/report.txt" plus
-      "Y/report.txt"). Both used to collide in the staging dir, where the file
-      staged first is a HARDLINK to the user's original - so the loser was
-      written straight through it and the source file on disk was destroyed.
+      "Y/report.txt"), where one would hide the other.
 
     A name that merely matches an entry the archive ALREADY holds is left alone:
     that is the in-place update the user asked for. Only an INVENTED name has to
@@ -944,7 +931,7 @@ def _resolve_arcnames(pairs, prefix, archive):
             if rep != comp or _fold(prefix + cand) in batch:
                 ex = load_existing()
                 if ex is None:
-                    # We are about to invent a name and zip -r REPLACES a
+                    # We are about to invent a name, and add REPLACES a
                     # same-named entry. Without the archive's own list there is
                     # no way to know what the invented name would land on.
                     eprint("cannot read the archive's entry list; "
@@ -964,15 +951,6 @@ def _resolve_arcnames(pairs, prefix, archive):
 
 
 def cmd_add(args):
-    # Staging mirrors the archive's folder structure on disk, so a target folder
-    # whose stored name the filesystem cannot hold has nowhere to be staged. The
-    # mkdir would raise EILSEQ and take the whole command down with a traceback;
-    # say it in a sentence instead. (Such a folder is reachable in the UI now
-    # that legacy archives list and extract.)
-    if unstorable(args.prefix or ""):
-        eprint("cannot add into this folder: its name in the archive contains "
-               "characters this Mac cannot use in a path")
-        return 1
     # Order-preserving dedup: the same path listed twice is one addition, not
     # two entries holding identical bytes.
     #
@@ -1010,7 +988,7 @@ def cmd_add(args):
     if not to_add:
         eprint("nothing to add")
         return 1
-    shortfall = _space_shortfall(args.archive, source_bytes, sources,
+    shortfall = _space_shortfall(args.archive, source_bytes,
                                  getattr(args, "min_free_bytes", 0))
     if shortfall is not None:
         free, needed = shortfall
@@ -1023,136 +1001,73 @@ def cmd_add(args):
     if to_add is None:
         return 4
 
-    # Stage the additions under their archive names, then let Info-ZIP add them in
-    # place. zip appends/updates without recompressing existing entries (libarchive
-    # cannot modify in place); hardlinks avoid copying the source data. Symlinks
-    # are recreated as symlinks (os.link would follow to the target) and stored as
-    # such by zip -y.
-    staging = tempfile.mkdtemp(prefix="zipadd-")
-    staged = 0
-    # The archive names that really made it into the staging dir, which is not
-    # every name in to_add - the collision guards below skip some. Only these can
-    # be expected in the archive afterwards, so only these are what the outcome
-    # is verified against.
-    staged_names = []
-    # What Info-ZIP will actually store, which is more than what is staged: the
-    # parent directories makedirs creates on the way are entries too. Counting
-    # only the staged items put the compression bar at 100% with a third of the
-    # tree still to go, which is its own kind of "it looks stuck".
-    staged_files = 0
-    staged_dirs = set()
-    missing = []
-    partial = False
-    try:
-        for full, arc in to_add:
-            dst = os.path.join(staging, arc)
-            os.makedirs(os.path.dirname(dst) or staging, exist_ok=True)
-            # NOTHING may be written onto an already staged path. A staged file
-            # is a HARDLINK to the user's original, so copy2 onto it does not
-            # replace the staged copy - it writes THROUGH the link and destroys
-            # the source file on disk, outside the archive entirely. The naming
-            # pass above should make this unreachable; it stays because that
-            # failure is silent and irreversible.
-            if os.path.islink(full):
-                if os.path.lexists(dst):
-                    eprint("skip: %s is already staged" % arc)
+    before = _read_entries(args.archive)
+    if before is None:
+        return 4
+    token, entries = before
+    # The entries a new one can take the place of. An added file replaces the
+    # FILES of its name; a folder of that name is another entry and stays, and the
+    # other way around. The same spelling wins over an equivalent one: the
+    # archive may hold both.
+    same, alike = {}, {}
+    for index, entry in enumerate(entries):
+        name = _listed_name(entry.unicode_name or entry.name, entry.is_dir)
+        if name.startswith("./"):       # as the window shows it, see _archive_list
+            name = name[2:]
+        same.setdefault((name, entry.is_dir), []).append(index)
+        alike.setdefault((_nfc(name), entry.is_dir), []).append(index)
+    taken = set()
+
+    def replaced_by(name, is_dir):
+        listed = _listed_name(name, is_dir)
+        found = same.get((listed, is_dir)) or alike.get((_nfc(listed), is_dir)) or []
+        found = [i for i in found if i not in taken]     # an entry is replaced once
+        if listed != name:
+            # A file really named "a\b" is no replacement for "b" in the folder "a"
+            found = [i for i in found if "/" not in (entries[i].unicode_name or entries[i].name)]
+        taken.update(found)
+        return found
+
+    # (archive name, source path or "" for an implied folder, positions replaced)
+    items = []
+    added_dirs = set()
+
+    def add_parents(arc):
+        """The folders on the way to <arc>, unless the archive or this add
+        already has them. They are entries in their own right."""
+        for parent in _parent_dirs(arc):
+            key = _nfc(parent + "/")
+            if key not in added_dirs:
+                added_dirs.add(key)
+                if (key, True) in alike:
                     continue
-                os.symlink(os.readlink(full), dst)
-                staged += 1
-                staged_files += 1
-                staged_names.append((arc, None))     # a symlink: nothing to size
-                staged_dirs.update(_parent_dirs(arc))
-                if progress and staged % ADD_PROGRESS_EVERY == 0:
-                    progress_line("Preparing", staged, len(to_add))
+                items.append((parent + "/", "", []))
+
+    for full, arc in to_add:
+        is_dir = os.path.isdir(full) and not os.path.islink(full)
+        name = arc.rstrip("/") + "/" if is_dir else arc
+        add_parents(arc)
+        if is_dir:
+            if _nfc(name) in added_dirs:
                 continue
-            if os.path.isdir(full):
-                # exist_ok tolerates an existing DIRECTORY only; a file already
-                # staged under this name would otherwise raise, and the reverse
-                # order silently copied the file INTO the directory ("foo/foo").
-                if os.path.lexists(dst) and not os.path.isdir(dst):
-                    eprint("skip: %s collides with a file of the same name" % arc)
-                    continue
-                os.makedirs(dst, exist_ok=True)   # empty dir: shape only, no data
-                staged += 1
-                staged_names.append((arc, None))     # a directory has no content
-                staged_dirs.add(arc.rstrip("/"))
-                staged_dirs.update(_parent_dirs(arc))
-                if progress and staged % ADD_PROGRESS_EVERY == 0:
-                    progress_line("Preparing", staged, len(to_add))
-                continue
-            if os.path.lexists(dst):
-                eprint("skip: %s is already staged" % arc)
-                continue
-            try:
-                os.link(full, dst)
-            except OSError:
-                shutil.copy2(full, dst)
-            staged += 1
-            staged_files += 1
-            # The size the archive must report for this entry afterwards. See
-            # _unstored_items: a NAME being present proves nothing when the
-            # archive already held an entry of that name.
-            staged_names.append((arc, _staged_size(full)))
-            staged_dirs.update(_parent_dirs(arc))
-            if progress and staged % ADD_PROGRESS_EVERY == 0:
-                progress_line("Preparing", staged, len(to_add))
-        if progress:
-            progress_line("Preparing", staged, staged)
-        rc, detail, copied_over = _run_zip_add(
-            args.archive, staging, staged_files + len(staged_dirs), progress)
-        if rc != 0:
-            # Info-ZIP exits non-zero for WARNINGS as well as failures - a file
-            # whose size changed while it was being read, one it could not open -
-            # having written every other entry perfectly well. Scoring that as a
-            # plain failure threw away a completed multi-minute add and told the
-            # user nothing had been stored, which was false. Ask the archive what
-            # it actually holds instead; the exit code only decides how hard to
-            # look, never what to report.
-            stored = _stored_entries(args.archive)
-            if stored is None:
-                eprint(detail or "zip exited %d" % rc)
-                eprint("the archive could not be read back after zip exited %d" % rc)
-                return 1
-            missing = _unstored_items(staged_names, stored, copied_over)
-            # A copy-over report that matches no staged name means the line was
-            # cut - an entry name may contain a newline, and the folder being
-            # added into is deliberately never repaired, so zip's warning can
-            # arrive as two fragments and the true name never reach us. We
-            # cannot say WHICH entry it was, only that one of them was not
-            # replaced, so the run is reported as partial rather than clean.
-            accounted = set()
-            for name, _sz in staged_names:
-                accounted.update(_match_keys(name))
-            unaccounted = set(copied_over) - accounted
-            if detail:
-                eprint(detail)
-            if unaccounted and not missing:
-                eprint("the zip tool kept an existing entry it could not name "
-                       "back to us")
-                eprint("missing 1 of %d items" % len(staged_names))
-                partial = True
-            else:
-                partial = bool(missing)
-            if missing:
-                # Names first, the count last: an entry NAME can contain a
-                # newline and so can forge a whole line of its own, and the two
-                # counts below are what the applet parses. Everything a name can
-                # reach is printed before them, so the LAST match of each
-                # pattern is the true one - the same rule the rename count has
-                # always relied on.
-                for name in missing[:20]:
-                    eprint("could not add: %s" % name)
-                eprint("missing %d of %d items" % (len(missing), len(staged_names)))
-    finally:
-        shutil.rmtree(staging, ignore_errors=True)
-    if len(missing) == len(staged_names) and staged_names:
-        # Nothing landed, so the caller's model is still accurate. Deliberately
-        # no "added N item(s)" here: it printed on this path too, and it is the
-        # last stderr line, so the failure alert quoted it as its own reason and
-        # read "Could not add the selected items. / added 3 item(s)".
-        eprint("nothing was added")
-        return 1
-    eprint("added %d item(s)" % staged)
+            added_dirs.add(_nfc(name))
+        items.append((name, full, replaced_by(name, is_dir)))
+
+    skipped, rc, detail = _run_add(args.archive, token, items, progress)
+    if rc not in (0, 5):
+        # The helper replaces the archive only when it has finished, so on any
+        # failure the caller's model is still accurate.
+        eprint(detail or "the archive helper exited with code %d" % rc)
+        return 4 if rc == 4 else 1
+    if detail:
+        eprint(detail)
+    # Names first (in <detail>), counts last: a name can contain a newline and so
+    # forge a whole line, and the counts below are what the applet parses. The
+    # LAST match of each pattern is the true one.
+    asked = sum(1 for _name, source, _replaced in items if source)
+    if skipped:
+        eprint("missing %d of %d items" % (len(skipped), asked))
+    eprint("added %d item(s)" % (asked - len(skipped)))
     # Unconditional, including the zero: this is the LAST line on every path the
     # caller parses, and _added_under_other_names takes the last match of it. An
     # entry name reaching stderr above can forge a line that looks like this
@@ -1161,7 +1076,7 @@ def cmd_add(args):
     eprint("%d name%s changed to fit the archive" % (repaired, "" if repaired == 1 else "s"))
     # 5 = the archive WAS modified, just not with everything, so the caller must
     # refresh its model and treat the document as changed.
-    return 5 if partial else 0
+    return 5 if skipped else 0
 
 
 def free_bytes(path):
@@ -1193,64 +1108,9 @@ def _nearest_dir(path):
     return path
 
 
-def _sources_cross_device(staging_dir, sources):
-    """True when staging cannot hardlink, so it has to COPY the sources.
-
-    os.link fails EXDEV across volumes, and cmd_add falls back to copy2 - so
-    compressing a folder that lives on another disk writes the whole of it into
-    the staging volume, where the hardlink case writes nothing at all. That is
-    the everyday "compress this folder on my external drive" shape, and a
-    preflight that assumes hardlinks underestimates it by the entire source."""
-    try:
-        staging_dev = os.stat(staging_dir).st_dev
-    except OSError:
-        return False
-    for src in sources:
-        try:
-            if os.lstat(src).st_dev != staging_dev:
-                return True
-        except OSError:
-            continue
-    return False
-
-
-def _space_requirements(archive, source_bytes, sources):
-    """{device: (a path on it, bytes it must have free)} for this add.
-
-    Keyed by device rather than by path so that two directories on the same
-    volume - which the archive and the staging dir usually are - are added up
-    against one measurement instead of each being judged as if it had the whole
-    disk to itself."""
-    need = {}
-
-    def add(path, count):
-        if count <= 0:
-            return
-        where = _nearest_dir(path)
-        if where is None:
-            return
-        try:
-            dev = os.stat(where).st_dev
-        except OSError:
-            return
-        previous = need.get(dev, (where, 0))
-        need[dev] = (previous[0], previous[1] + count)
-
-    try:
-        existing = os.path.getsize(archive)
-    except OSError:
-        existing = 0
-    # The archive's volume holds the new archive AND, while Info-ZIP rewrites
-    # through a temp file beside it, the old one at the same time.
-    add(os.path.dirname(os.path.abspath(archive)) or ".", source_bytes + existing)
-    staging_dir = tempfile.gettempdir()
-    if _sources_cross_device(staging_dir, sources):
-        add(staging_dir, source_bytes)
-    return need
-
-
-def _space_shortfall(archive, source_bytes, sources, headroom):
-    """(free, needed) for the worst-off volume this add would touch, or None.
+def _space_shortfall(archive, source_bytes, headroom):
+    """(free, needed) for the archive's volume if this add would run it too low,
+    or None.
 
     Judged against the UNCOMPRESSED total, which is the archive's worst case -
     the size it comes to if nothing compresses at all. That is deliberately
@@ -1258,235 +1118,146 @@ def _space_shortfall(archive, source_bytes, sources, headroom):
     a folder of text usually lands at a fraction of it, and refusing outright
     would block operations that fit comfortably.
 
-    Room for one archive is not the whole story, which is what _space_requirements
-    is for: Info-ZIP rewrites the archive through a temp file beside it and
-    renames at the end, so an update briefly holds two copies (measured on a
-    9.8 MB archive, the directory peaked at source + archive + a second
-    archive), and staging copies rather than hardlinks when the sources are on
-    another volume. On top of all of it sits the headroom macOS needs for swap
-    and caches - a Mac driven to zero stops working rather than merely being
-    full."""
+    The archive is rewritten through a file beside it, so its own size counts
+    too: both exist until the new one takes the old one's place. The sources are
+    read where they are and cost nothing. On top of it sits the headroom the
+    system needs for swap and caches - a Mac driven to zero stops working rather
+    than merely being full."""
     if headroom <= 0:
         return None
-    worst = None
-    for where, count in _space_requirements(archive, source_bytes, sources).values():
-        free = free_bytes(where)
-        if free is None:
-            continue
-        needed = count + headroom
-        if free < needed and (worst is None or (needed - free) > (worst[1] - worst[0])):
-            worst = (free, needed)
-    return worst
+    free = free_bytes(os.path.dirname(os.path.abspath(archive)))
+    needed = _space_required(archive, source_bytes) + headroom
+    if free is None or free >= needed:
+        return None
+    return free, needed
+
+
+def _space_required(archive, source_bytes):
+    """Bytes an add writes before it frees any, at worst."""
+    try:
+        return source_bytes + os.path.getsize(archive)
+    except OSError:
+        return source_bytes
 
 
 def _parent_dirs(arc):
-    """Every ancestor directory of an archive name, as its own name. These are
-    entries in the archive in their own right - staging creates them with
-    makedirs and Info-ZIP stores each one - so a count of what zip will write
-    has to include them."""
+    """Every ancestor directory of an archive name, as its own name."""
     parts = arc.rstrip("/").split("/")
     return ["/".join(parts[:i]) for i in range(1, len(parts))]
 
 
-# Info-ZIP's own admission that an entry's CONTENT was not replaced: it keeps
-# the existing entry and says so. The line names the entry relative to the
-# staging dir, which is its archive name.
-ZIP_COPIED_OVER = b"zip warning: will just copy entry over: "
+class Entry(collections.namedtuple("Entry", "flags is_dir name unicode_name")):
+    """One entry as the archive stores it (the helper's `entries`)."""
 
 
-def _run_zip_add(archive, staging, expected, progress):
-    """Run Info-ZIP over the staging dir. Returns (exit code, diagnostic text,
-    set of archive names whose content zip did NOT replace).
-
-    `expected` is how many entries zip is expected to report storing - staged
-    files and symlinks plus every directory in their paths - and is only ever
-    the progress bar's range.
-
-    zip's stdout is READ AS IT COMES rather than captured at the end: without -q
-    it prints a line per entry, which for a source tree of any size overruns the
-    64 KB pipe buffer and deadlocks - zip blocked writing, us blocked waiting for
-    it to exit. Those lines are what the progress bar is counted from, so -q is
-    not an option either. stderr goes to a file for the same reason.
-
-    stdin is /dev/null: zip prompts on some conditions, and inheriting the
-    handler's stdin (already drained of the source list) would hang the applet
-    on a question no one can see."""
-    cmd = ["/usr/bin/zip", "-r", "-X", "-y", os.path.abspath(archive), "."]
-    errf = tempfile.TemporaryFile()
-    try:
-        proc = subprocess.Popen(cmd, cwd=staging, stdin=subprocess.DEVNULL,
-                                stdout=subprocess.PIPE, stderr=errf)
-        # zip writes its warnings and errors to stdout too, mixed in with the
-        # per-entry lines, so the tail of what is not an entry line is the
-        # diagnostic. Bounded: a run can emit one warning per entry.
-        tail = collections.deque(maxlen=20)
-        copied_over = set()
-        done = 0
-        for line in proc.stdout:
-            # "  adding: name (deflated 12%)" for a new entry, "updating: ..."
-            # for one that replaces an existing entry. A name containing a
-            # newline can forge such a line, which is why this only ever drives
-            # a counter that is clamped to its own range - never a decision.
-            if line.startswith(b"  adding: ") or line.startswith(b"updating: "):
-                done += 1
-                if progress and (done % ADD_PROGRESS_EVERY == 0 or done >= expected):
-                    progress_line("Compressing", done, expected)
-                continue
-            line = line.rstrip(b"\r\n")
-            if not line.strip():
-                continue
-            tail.append(line)
-            # "...will just copy entry over: <name>" means the existing entry
-            # SURVIVED - zip could not read the replacement. It still rewrites
-            # the entry's header from the staged file, so the archive ends up
-            # claiming the new size over the old bytes, and neither the name nor
-            # the size can tell afterwards that the update did not happen.
-            # zip's own word is the only evidence, so it is collected here.
-            at = line.find(ZIP_COPIED_OVER)
-            if at != -1:
-                # NOT stripped. A leading or trailing space is a legal zip name
-                # and staging preserves it, so trimming here made the key miss
-                # the staged name it has to match - and a miss means a real
-                # copy-over goes unreported, which is the direction that hurts.
-                # The line has already had its CR/LF removed.
-                copied_over.add(_fold(
-                    line[at + len(ZIP_COPIED_OVER):]
-                    .decode("utf-8", "surrogateescape").rstrip("/")))
-        rc = proc.wait()
-        if progress and done:
-            progress_line("Compressing", done, done)
-        errf.seek(0)
-        err = errf.read()
-    finally:
-        errf.close()
-    if rc == 0:
-        return 0, "", copied_over
-    return rc, (_msg(err) or _msg(b"\n".join(tail)) or "zip exited %d" % rc), copied_over
+FLAG_UTF8 = 0x0800
 
 
-def _staged_size(path):
-    """The size the archive should report for this source file, or None when it
-    cannot be measured (in which case the entry is verified by name alone)."""
+def _read_entries(archive):
+    """(token, [Entry]) for the archive's directory, or None when it cannot be
+    read. An entry's place in the list is how the helper's edits address it, and
+    the token is what lets them refuse a list that is no longer current."""
+    r = subprocess.run([ARCHIVE_BIN, "entries", archive], stdin=subprocess.DEVNULL,
+                       capture_output=True)
+    if r.returncode != 0:
+        eprint(_msg(r.stderr))
+        return None
+    fields = [f.decode("utf-8", "surrogateescape") for f in r.stdout.split(b"\0")[:-1]]
+    return fields[0], [Entry(int(fields[i]), fields[i + 1] == "1", fields[i + 2], fields[i + 3])
+                       for i in range(1, len(fields) - 3, 4)]
+
+
+def _listed_name(name, is_dir):
+    """A stored name the way libarchive lists it, normalization aside: a name
+    with no "/" gets its "\\" turned into "/" (DOS paths), and a directory
+    stored without its trailing slash is given one. A name that is not UTF-8
+    keeps its "\\", which in Shift-JIS is the second half of many characters."""
+    if "/" not in name and not any("\ud800" <= ch <= "\udfff" for ch in name):
+        name = name.replace("\\", "/")
+    if is_dir and not name.endswith("/"):
+        name += "/"
+    return name
+
+
+def _nfc(name):
+    """Composed form, for comparing names whatever their normalization. Bytes
+    that are not UTF-8 are lone surrogates here, which it leaves alone."""
+    return unicodedata.normalize("NFC", name)
+
+
+def _positions_listed_as(entries, names):
+    """Positions of the entries that `list` reports under any of <names>.
+
+    libarchive also changes the normalization of a name declared to be UTF-8 (and
+    of no other): to the decomposed form on macOS, to the composed one elsewhere.
+    So that form is tried first, exactly - an archive can hold both spellings of
+    a name as two entries, and only the one listed under <names> may match. The
+    libraries' Unicode tables differ in a few characters, though, so a name
+    nothing matched is looked up again ignoring normalization, and at last as it
+    is stored, for an entry libarchive left alone where _listed_name does not."""
+    form = "NFD" if sys.platform == "darwin" else "NFC"
+    exact, loose, stored = {}, {}, {}
+    for index, entry in enumerate(entries):
+        listed = _listed_name(entry.unicode_name or entry.name, entry.is_dir)
+        if entry.unicode_name or entry.flags & FLAG_UTF8:
+            loose.setdefault(_nfc(listed), []).append(index)
+            listed = unicodedata.normalize(form, listed)
+        exact.setdefault(listed, []).append(index)
+        stored.setdefault(entry.name, []).append(index)
+    found = set()
+    for name in names:
+        found.update(exact.get(name) or loose.get(_nfc(name)) or stored.get(name) or [])
+    return sorted(found)
+
+
+def _size_on_disk(path):
+    """Size of a source file, or 0 when it cannot be measured."""
     try:
         return os.lstat(path).st_size
     except OSError:
-        return None
+        return 0
 
 
-def _stored_entries(archive):
-    """{folded name: (is a directory, size or None)} for everything the archive
-    holds, or None if it cannot be read.
+def _run_add(archive, token, items, progress):
+    """Run the helper's add. Returns (positions in <items> it skipped, exit code,
+    diagnostic text).
 
-    Folded the same way staging collisions are (NFC + casefold): the staging
-    filesystem may have normalized a name on the way through, and an add that
-    really did land must not be reported missing over that."""
-    listed = _archive_list(archive, raw=True)
-    if listed is None:
-        return None
-    out = {}
-    for name, isdir, size, _mt, _enc, _ad in listed:
-        if name.startswith("./"):
-            name = name[2:]
-        try:
-            value = None if isdir == "1" else int(size)
-        except (TypeError, ValueError):
-            value = None
-        out[_fold(name.rstrip("/"))] = (isdir == "1", value)
-    return out
-
-
-def _unstored_items(staged, stored, copied_over=()):
-    """Which of the staged (name, expected size) pairs did NOT reach the archive
-    with our content.
-
-    A NAME being present is not evidence on its own, and neither is its size.
-    Two ways an add can leave the old content under the right name:
-
-      * zip cannot read the replacement, so it keeps the existing entry - and
-        rewrites that entry's header from the staged file, so the archive
-        reports the NEW size over the OLD bytes. Verified on this machine: a
-        17-byte entry updated by an unreadable 4-byte file listed as 4 bytes
-        with the 17 bytes still in it, and unzip then complained the sizes
-        disagreed. Nothing about the result distinguishes it from a real update
-        - so `copied_over`, the entries zip itself said it only copied, is the
-        evidence, and it is the reason that set is collected at all.
-      * a run that dies before zip renames its temp file over the archive leaves
-        the ORIGINAL untouched, every one of its names still present. There the
-        sizes are the old ones, which is what the size check catches.
-
-    Directories and symlinks have no content of ours to measure and are checked
-    by name. Sizes can still agree by coincidence, so this proves less than
-    reading every entry back would; it is what the archive's own listing can
-    answer at no extra cost, and it turns both failures above from "reported as
-    complete" into "reported as partial".
-
-    The slash-for-backslash spelling is accepted too: libarchive reports a "\\"
-    in a name with no "/" as "/" (a DOS-path heuristic, see _archive_list), so a
-    root-level file named "a\\b.txt" comes back as "a/b.txt" and would
-    otherwise be scored missing though it landed."""
-    out = []
-    for name, expected in staged:
-        for key in _match_keys(name):
-            if key in copied_over:
-                out.append(name)
-                break
-            if key not in stored:
-                continue
-            is_dir, actual = stored[key]
-            # A staged FILE is not vouched for by a directory entry of the same
-            # name: the two fold to one key here, and a directory carries no
-            # size, so a surviving directory would have satisfied both checks.
-            if expected is not None and is_dir:
-                continue
-            if expected is not None and actual is not None and actual != expected:
-                out.append(name)
-            break
-        else:
-            out.append(name)
-    return out
-
-
-def _match_keys(name):
-    """The folded keys an archive may hold this staged name under: its own
-    spelling, and - for a root-level name - the slash-for-backslash spelling
-    libarchive reports it as (see _archive_list). Both are probed against the
-    stored entries AND against zip's copy-over report, because checking one
-    under a key the other was never built with is a silent miss."""
-    keys = [_fold(name.rstrip("/"))]
-    if "/" not in name and "\\" in name:
-        keys.append(_fold(name.replace("\\", "/").rstrip("/")))
-    return keys
-
-
-def zip_pattern(name):
-    r"""Escape Info-ZIP's pattern metacharacters so `zip -d` matches <name> literally.
-
-    zip -d takes PATTERNS, not names. An entry whose stored name contains *, ?
-    or [ would otherwise take its siblings with it: `zip -d a.zip 'a?c.txt'`
-    deletes abc.txt and a*c.txt as well, and reports success.
-
-    Escaping rather than -nw is deliberate: -nw is INCOMPLETE, not inapplicable.
-    It does make *, [ and \ literal for -d, but ? still globs (verified both
-    orderings, with and without --), so -nw alone would silently reinstate the
-    single-character-wildcard case. Backslash-escaping covers all of them; \ is
-    escaped first, which the per-character map does for free.
-
-    "/" is escaped too, and that is what makes bsdtar-style archives reachable.
-    zip strips a leading "./" from the PATTERN but not from the stored name, so
-    neither "foo.txt" nor "./foo.txt" matches a stored "./foo.txt" - the entry
-    was simply undeletable. Escaping the slash (".\/foo.txt") suppresses that
-    normalization and matches exactly. It is harmless for ordinary names."""
-    return "".join("\\" + ch if ch in "\\[]*?/" else ch for ch in name)
+    The helper answers by position, one line per item, so no name is ever parsed
+    back out of its output. That output is read as it comes: it is what the
+    progress bar is counted from, and it would overrun the pipe otherwise. The
+    request goes through a file for the same reason - it can be large, and
+    writing it to a pipe while reading another can deadlock."""
+    skipped = []
+    with tempfile.TemporaryFile() as request, tempfile.TemporaryFile() as errors:
+        request.write((token + "\0").encode())
+        for name, source, replaces in items:
+            request.write("\0".join((name, source, ",".join(map(str, replaces)), ""))
+                          .encode("utf-8", "surrogateescape"))
+        request.seek(0)
+        proc = subprocess.Popen([ARCHIVE_BIN, "add", archive], stdin=request,
+                                stdout=subprocess.PIPE, stderr=errors)
+        done = 0
+        for line in proc.stdout:
+            verb, _, position = line.partition(b" ")
+            if verb == b"skipped":
+                skipped.append(int(position))
+            done += 1
+            if progress and done % ADD_PROGRESS_EVERY == 0 and done < len(items):
+                progress_line("Compressing", done, len(items))
+        rc = proc.wait()
+        if progress and done:
+            progress_line("Compressing", done, done)
+        errors.seek(0)
+        return skipped, rc, _msg(errors.read())
 
 
 def _resolve_targets(rows, entry, prefix):
-    """Map a model name onto the archive's ACTUAL listed names.
+    """Map a model name onto the names the archive lists.
 
     The model normalizes a leading "./" away, so the name the UI sends never
     matched a bsdtar-style archive and the delete silently did nothing. Going
-    through the real listing fixes that, lets every descendant be named
-    literally instead of globbed with "prefix*", and gives the caller a way to
-    tell "nothing matched" apart from "matched and deleted". Returns a list of
+    through the real listing fixes that, and gives the caller a way to tell
+    "nothing matched" apart from "matched and deleted". Returns a list of
     (listed_name, isdir) pairs."""
     # An empty prefix would make every startswith() true and wipe the archive.
     if entry is None and not prefix:
@@ -1526,51 +1297,28 @@ def cmd_delete(args):
         eprint("nothing matched")
         return 1
 
-    listed_names = set(n for n, *_ in rows)
-    patterns = []
-    for name, isdir in targets:
-        patterns.append(zip_pattern(name))
-        # libarchive REPORTS directory entries with a trailing "/" even when the
-        # archive stores them without one, so the listed name is not always the
-        # stored name. Offer the slash-less spelling too - but only when no other
-        # entry already owns it, or deleting the folder "sub/" would also match a
-        # sibling FILE literally named "sub". An unmatched extra pattern is just
-        # a warning, and the verification below is what decides success.
-        if isdir == "1" and name.endswith("/") and name[:-1] not in listed_names:
-            patterns.append(zip_pattern(name[:-1]))
-    # Names normally go on argv after "--", which ends zip's option parsing so an
-    # entry called "-r" or "-@" is a name and not a flag. A large folder can
-    # exceed ARG_MAX, so past a threshold they go on stdin via -@ instead, which
-    # honors the same escaping.
-    #
-    # -@ splits on BOTH \n and \r, so either one in a name would cut the pattern
-    # in two and the tail could match an unrelated entry - a real collateral
-    # deletion, reproduced with a "big/x\ry.txt" entry taking "y.txt" with it.
-    # Such names fall back to argv, where no delimiter exists. Both halves of this
-    # guard are load-bearing: since the listing moved to NUL framing a newline in
-    # a name survives all the way to here, where it previously could not.
-    delimiter_safe = not any("\n" in p or "\r" in p for p in patterns)
-    try:
-        if sum(len(p) + 1 for p in patterns) > 200000 and delimiter_safe:
-            r = subprocess.run(["/usr/bin/zip", "-d", args.archive, "-@"],
-                               input=("\n".join(patterns) + "\n").encode("utf-8", "surrogateescape"),
-                               capture_output=True)
-        else:
-            r = subprocess.run(["/usr/bin/zip", "-d", args.archive, "--"] + patterns,
-                               capture_output=True)
-    except OSError as e:
-        # Only reachable when the argv fallback above is forced by a delimiter in
-        # a name AND the list is enormous; better an honest error than a crash.
-        eprint("could not run zip: %s" % e)
+    before = _read_entries(args.archive)
+    if before is None:
+        return 4
+    token, entries = before
+    # Every entry listed under a target's name goes: two entries can share one,
+    # and the list the user chose from cannot tell them apart either.
+    chosen = _positions_listed_as(entries, [name for name, _isdir in targets])
+    if not chosen:
+        eprint("the selected entries could not be found in the archive's directory")
         return 1
+    r = subprocess.run([ARCHIVE_BIN, "delete", args.archive],
+                       input="".join("%s\0" % f for f in [token] + chosen).encode(),
+                       capture_output=True)
+    if r.returncode != 0:
+        # The helper replaces the archive only when it has finished.
+        eprint(_msg(r.stderr))
+        return 4 if r.returncode == 4 else 1
 
-    # Verify against the archive instead of trusting the exit code. zip exits
-    # non-zero with "Nothing to do" when no pattern matched - which used to be
-    # scored as SUCCESS - and treats an unmatched name as a mere warning. Re-
-    # listing is the only check that cannot be fooled by either.
+    # Verify against the archive's own listing, through libarchive rather than
+    # the code that made the edit.
     after = _archive_list(args.archive, raw=True)
     if after is None:
-        eprint(_msg(r.stderr) or _msg(r.stdout))
         eprint("archive unreadable after delete")
         return 1
     before_names = set(n for n, *_ in rows)
@@ -1578,9 +1326,8 @@ def cmd_delete(args):
     target_names = set(n for n, _ in targets)
     survivors = after_names & target_names
     # Checking only that the targets are gone proves half the property. The other
-    # half - that nothing ELSE was removed - is what catches a pattern matching
-    # more than it should, which is the whole class of bug this rewrite exists to
-    # prevent. `rows` is already in hand, so the check is free.
+    # half - that nothing ELSE was removed - is what catches an entry matched by
+    # mistake. `rows` is already in hand, so the check is free.
     collateral = (before_names - after_names) - target_names
     if collateral or survivors:
         eprint(_msg(r.stderr) or _msg(r.stdout))
@@ -1643,7 +1390,7 @@ def main(argv):
     sp.add_argument("archive")
     sp.add_argument("--prefix", default="")   # archive folder to add into
     sp.add_argument("--progress", action="store_true",
-                    help="stream scan/staging/compression progress to stdout for "
+                    help="stream scan and compression progress to stdout for "
                          "OMC's DETERMINATE_COUNTER")
     sp.add_argument("--min-free-bytes", dest="min_free_bytes", type=int, default=0,
                     help="refuse with exit 6 when the volume holding the archive "

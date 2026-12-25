@@ -413,14 +413,12 @@ def progress_reporter():
     subprocess spawn, and a six-figure add would otherwise spend minutes
     launching omc_dialog_control to redraw the same pixel.
 
-    Keyed on the phase as well as the percentage. On the percentage alone, a
-    staging phase that ended at 100% silenced the whole of the compression phase
-    that starts again at 0 - so the slowest part of the operation, the one this
-    exists for, reported nothing at all. A phase change always reports, whatever
-    the percentage, because it rewrites the fixed half of the message too."""
+    Keyed on the phase as well as the percentage: a phase change always reports,
+    whatever the percentage, because it rewrites the fixed half of the message
+    too."""
     # The phase is (verb, total) rather than the verb alone: the closing line of
-    # a phase can report a total different from the one its earlier lines used
-    # (items skipped during staging), and that is a new fixed string to show.
+    # a phase can report a total different from the one its earlier lines used,
+    # and that is a new fixed string to show.
     phase = [None]
     pct_shown = [-1]
 
@@ -985,7 +983,7 @@ def _added_under_other_names(r):
 
 
 def _add_missing_count(r):
-    """How many staged items ziptool could not find in the archive afterwards.
+    """How many items ziptool could not add, and out of how many.
 
     Same shape and same reasoning as _added_under_other_names: anchored,
     whole-line, and scanned BACKWARDS. ziptool names each missing item on its
@@ -1161,11 +1159,11 @@ def _add_failed(r, what="Could not add the selected items."):
 
     The old message said only that it had failed. After a multi-minute
     compression that is the least useful thing the app can say, and it is what
-    left a real failure with nothing to go on: the exit code and Info-ZIP's own
-    complaint were captured and thrown away."""
+    left a real failure with nothing to go on: the exit code and the reason were
+    captured and thrown away."""
     detail = (r.stderr or b"").decode("utf-8", "replace")
     log("add failed (rc=%s): %s" % (r.returncode, detail))
-    # The FIRST line, not the last. ziptool prints the zip tool's own complaint
+    # The FIRST line, not the last. ziptool prints the archive helper's complaint
     # before anything of its own, so the first line is the diagnosis; the last
     # is bookkeeping ("nothing was added"), which the alert used to quote as
     # though it were the reason.
@@ -1202,7 +1200,7 @@ def _add_paths(paths, prefix=None):
 
     if pb_get(PB_ENC) == "encrypted":
         # Adding to an encrypted archive must preserve the all-or-nothing invariant:
-        # Info-ZIP's fast in-place append would store the new entries UNENCRYPTED,
+        # the helper's in-place add would store the new entries UNENCRYPTED,
         # leaving a mixed archive. Instead append to a scratch copy, then re-encrypt
         # the whole thing with libarchive (correctness over speed for protected zips).
         # The working copy is swapped in only if BOTH steps succeed, so a failure can
@@ -1298,10 +1296,8 @@ def _add_paths(paths, prefix=None):
     _status_summary("Added to", note=note)
     if partial:
         # Named separately from the rename note below: those items ARE in the
-        # archive under another name, these are not in it at all. ziptool
-        # checked each staged item against the archive's own listing - by name,
-        # and for a file by size too - rather than trusting the zip tool's exit
-        # code, and named the ones that did not make it on stderr.
+        # archive under another name, these are not in it at all. The archive
+        # helper reports each item it could not read, and named it on stderr.
         log("partial add: %s" % (r.stderr or b"").decode("utf-8", "replace"))
         n, total = _add_missing_count(r)
         # The counts, never a raw stderr line: the line before this one holds an

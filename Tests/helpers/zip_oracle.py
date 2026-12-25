@@ -51,10 +51,9 @@ def entry_bytes(path, name):
     """The entry's stored CONTENT, or None when it cannot be read.
 
     Needed because a name and a size do not settle whether an update actually
-    happened: Info-ZIP keeps the existing entry when it cannot read the
-    replacement, and rewrites that entry's header to the new size anyway, so the
-    listing looks exactly like a successful update. Only the bytes tell them
-    apart, and only an oracle outside the applet can be trusted to say so."""
+    happened: the existing entry stays when its replacement cannot be read, and
+    the two can have the same size. Only the bytes tell them apart, and only an
+    oracle outside the applet can be trusted to say so."""
     try:
         with zipfile.ZipFile(path) as archive:
             return archive.read(name)
