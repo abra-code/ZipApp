@@ -218,3 +218,25 @@ private func archive(_ names: some Collection<String>, count stated: UInt16? = n
     #expect(try hours("America/New_York") == [3, 10, 18])  // The one in the middle has no exact time.
     #expect(try hours("Asia/Kolkata") == [14, 10, 5])
 }
+
+@Test func anItemKnowsItsPathInTheArchive() throws {
+    func paths(_ node: ZipNode) -> [String?] { node.children.flatMap { [$0.path] + paths($0) } }
+    func paths(of name: String) throws -> [String?] {
+        paths(ZipTree(try ZipDirectory(ZipSource(try bytes(name)), languages: ["en"]).entries).root)
+    }
+    #expect(try paths(of: "folders") == ["project", "project/README.md", "project/src", "project/src/main.c", "project/src/run", "top.txt"])
+    #expect(try paths(of: "backslashes") == ["dir", "dir/sub", "dir/sub/a.txt", "dir/b.txt"])
+    // Not what leads out of the folder, nor what is in it; and the real name, not the one that shows.
+    let suspicious = try paths(of: "suspicious")
+    #expect(suspicious.prefix(6) == [nil, nil, nil, nil, nil, nil])
+    #expect(suspicious.contains("evil\u{202e}gpj.exe"))
+}
+
+@Test func aRequestSaysWhichItem() {
+    func query(_ url: URL?) -> [URLQueryItem]? { url.flatMap { URLComponents(url: $0, resolvingAgainstBaseURL: false)?.queryItems } }
+    let open = query(ZipRequest.url(archive: "/tmp/a b&c.zip"))
+    #expect(open == [.init(name: "commandID", value: "Zip.from.preview"), .init(name: "text", value: "archive=%2Ftmp%2Fa%20b%26c%2Ezip")])
+    // As Tests/50-from-preview.test.sh sends them.
+    #expect(query(ZipRequest.url(archive: "/z", item: "a+b/\u{e9}=1%"))?.last?.value == "archive=%2Fz&file=a%2Bb%2F%C3%A9%3D1%25")
+    #expect(query(ZipRequest.url(archive: "/z", item: "docs", isFolder: true))?.last?.value == "archive=%2Fz&folder=docs")
+}

@@ -1,5 +1,6 @@
 // The preview: the archive's files and folders as an outline with a line of totals below. Quick Look keeps the keyboard and the
-// double click, so it needs only single clicks, and it says enough without any: some places show previews that take none.
+// double click, so it needs only single clicks, and it says enough without any: some places show previews that take none. Where
+// there is something to do with an archive, a line of buttons does it.
 
 import AppKit
 import UniformTypeIdentifiers
@@ -9,6 +10,35 @@ import ZipDirectory
 #endif
 
 public final class ZipListView: NSView {
+    /// What can be done with the archive that shows, where that makes sense.
+    public struct Actions {
+        /// The title of a button that opens the archive, if there is to be one.
+        public var openTitle: String?
+        public var open: () -> Void
+        /// With the path of a file or folder in the archive.
+        public var extract: (_ item: String, _ isFolder: Bool) -> Void
+
+        public init(openTitle: String?, open: @escaping () -> Void, extract: @escaping (_ item: String, _ isFolder: Bool) -> Void) {
+            self.openTitle = openTitle
+            self.open = open
+            self.extract = extract
+        }
+    }
+
+    /// With actions a click on a row selects it. Without, there is nothing to select it for, and a click opens a folder.
+    public var actions: Actions? {
+        didSet {
+            openButton.title = actions?.openTitle ?? ""
+            outline.deselectAll(nil)
+            needsLayout = true
+        }
+    }
+
+    /// Where the buttons fit. In a narrower place, such as Finder's column view, a click opens a folder as it does without actions.
+    private var offersActions: Bool {
+        actions != nil && bounds.width >= 420
+    }
+
     private enum Column: String, CaseIterable {
         case name = "Name", size = "Size", compressed = "Compressed", modified = "Modified"
     }
@@ -18,6 +48,8 @@ public final class ZipListView: NSView {
     private let header = NSTableHeaderView()
     private let line = NSBox()
     private let summary = NSTextField(labelWithString: "")
+    private let openButton = NSButton(title: "", target: nil, action: nil)
+    private let extractButton = NSButton(title: "Extract...", target: nil, action: nil)
     private let message = NSTextField(wrappingLabelWithString: "")
     private var tree: ZipTree?
     private var summaries = (long: "", short: "")
@@ -28,6 +60,7 @@ public final class ZipListView: NSView {
 
     private static let rowHeight = 22.0
     private static let summaryHeight = 26.0
+    private static let buttonsHeight = 34.0
 
     public override init(frame: NSRect) {
         super.init(frame: frame)
@@ -68,7 +101,16 @@ public final class ZipListView: NSView {
         summary.lineBreakMode = .byTruncatingTail
         message.alignment = .center
         message.textColor = .secondaryLabelColor
-        for each in [scroll, line, summary, message] {
+        for (button, action) in [(openButton, #selector(openArchive)), (extractButton, #selector(extractSelected))] {
+            button.target = self
+            button.action = action
+            button.controlSize = .small
+            button.font = .systemFont(ofSize: NSFont.systemFontSize(for: .small))
+            button.refusesFirstResponder = true
+        }
+        extractButton.isEnabled = false
+        extractButton.toolTip = "Extract the selected file or folder"
+        for each in [scroll, line, summary, openButton, extractButton, message] {
             each.isHidden = true
             addSubview(each)
         }
@@ -86,6 +128,7 @@ public final class ZipListView: NSView {
         summaries = (ZipText.summary(directory, tree), ZipText.summary(directory, tree, isShort: true))
         summary.toolTip = summaries.long
         setShown(list: true)
+        outline.deselectAll(nil)
         outline.reloadData()
         opensFolders = true
         needsLayout = true
@@ -106,17 +149,32 @@ public final class ZipListView: NSView {
             each.isHidden = !list
         }
         message.isHidden = list
+        selectionChanged()
     }
 
     public override func layout() {
         super.layout()
         let width = bounds.width
-        let below = min(Self.summaryHeight, bounds.height)
+        let hasButtons = offersActions && !scroll.isHidden
+        if !offersActions, outline.selectedRow >= 0 {
+            outline.deselectAll(nil)
+        }
+        let below = min(hasButtons ? Self.buttonsHeight : Self.summaryHeight, bounds.height)
+        var end = width - 12
+        for (button, isShown) in [(extractButton, hasButtons), (openButton, hasButtons && actions?.openTitle != nil)] {
+            button.isHidden = !isShown
+            if isShown {
+                let size = button.intrinsicContentSize
+                button.frame = NSRect(x: end - size.width, y: ((below - size.height) / 2).rounded(), width: size.width, height: size.height)
+                end -= size.width + 8
+            }
+        }
         scroll.frame = NSRect(x: 0, y: below, width: width, height: bounds.height - below)
         line.frame = NSRect(x: 0, y: below - 1, width: width, height: 1)
         let textHeight = summary.intrinsicContentSize.height
         summary.stringValue = width < 420 ? summaries.short : summaries.long
-        summary.frame = NSRect(x: 12, y: (below - textHeight) / 2, width: max(width - 24, 0), height: textHeight)
+        summary.alignment = hasButtons ? .left : .center
+        summary.frame = NSRect(x: 12, y: (below - textHeight) / 2, width: max(end - 12, 0), height: textHeight)
         let offered = NSSize(width: max(width - 40, 0), height: .greatestFiniteMagnitude)
         let height = min(message.sizeThatFits(offered).height, bounds.height)
         message.frame = NSRect(x: 20, y: (bounds.height - height) / 2, width: offered.width, height: height)
@@ -161,12 +219,31 @@ public final class ZipListView: NSView {
     }
 
     @objc private func clicked() {
-        guard outline.clickedRow >= 0, let node = outline.item(atRow: outline.clickedRow) as? ZipNode, node.kind == .folder else { return }
+        guard !offersActions, outline.clickedRow >= 0, let node = outline.item(atRow: outline.clickedRow) as? ZipNode, node.kind == .folder else { return }
         if outline.isItemExpanded(node) {
             outline.animator().collapseItem(node)
         } else {
             outline.animator().expandItem(node)
         }
+    }
+
+    // MARK: - Actions
+
+    private var selected: ZipNode? {
+        outline.selectedRow >= 0 ? outline.item(atRow: outline.selectedRow) as? ZipNode : nil
+    }
+
+    private func selectionChanged() {
+        extractButton.isEnabled = selected != nil
+    }
+
+    @objc private func openArchive() {
+        actions?.open()
+    }
+
+    @objc private func extractSelected() {
+        guard let node = selected, let path = node.path else { return }
+        actions?.extract(path, node.kind == .folder)
     }
 
     // MARK: - Order
@@ -247,13 +324,20 @@ extension ZipListView: NSOutlineViewDataSource, NSOutlineViewDelegate {
     }
 
     public func outlineView(_ outlineView: NSOutlineView, sortDescriptorsDidChange oldDescriptors: [NSSortDescriptor]) {
+        let selected = selected
         sorted = [:]
         outlineView.reloadData()
+        // The table keeps the selected place in the list, not the item.
+        let row = selected.map { outlineView.row(forItem: $0) } ?? -1
+        outlineView.selectRowIndexes(row >= 0 ? [row] : [], byExtendingSelection: false)
     }
 
-    /// A click on a row opens a folder; there is nothing to do with a row that is selected.
+    public func outlineViewSelectionDidChange(_ notification: Notification) {
+        selectionChanged()
+    }
+
     public func outlineView(_ outlineView: NSOutlineView, shouldSelectItem item: Any) -> Bool {
-        false
+        offersActions && (item as? ZipNode)?.path != nil
     }
 
     public func outlineView(_ outlineView: NSOutlineView, viewFor tableColumn: NSTableColumn?, item: Any) -> NSView? {

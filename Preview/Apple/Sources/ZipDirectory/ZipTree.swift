@@ -1,4 +1,4 @@
-// The folders and files of an archive as a tree. The names are only shown: nothing here is used as a path.
+// The folders and files of an archive as a tree. Nothing here is used as a path on the disk.
 
 import Foundation
 
@@ -18,22 +18,41 @@ public final class ZipNode {
     public fileprivate(set) var isEncrypted = false
     /// A name that would lead out of the folder that the archive is unpacked into.
     public let isSuspicious: Bool
+    /// The name in the archive, where it is not the one that shows.
+    private let stored: String?
+    private weak var parent: ZipNode?
     /// In the order of the archive.
     public fileprivate(set) var children: [ZipNode] = []
     /// Its place among the names of its folder, in the user's order. Found with the tree, away from the main thread: comparing
     /// names takes seconds in a folder with very many long ones.
     public fileprivate(set) var rank = 0
 
-    fileprivate init(_ kind: Kind, _ name: String, isSuspicious: Bool = false) {
+    fileprivate init(_ kind: Kind, _ name: String, in parent: ZipNode?, isSuspicious: Bool = false) {
         self.kind = kind
-        self.name = name
+        let shown = ZipText.visible(name)
+        self.name = shown
+        stored = shown == name ? nil : name
+        self.parent = parent
         self.isSuspicious = isSuspicious
+    }
+
+    /// The names from the top of the archive to this one, with slashes between them. Nil when one of them is suspicious, and
+    /// for the archive itself. An archive can spell a path in other ways ("a//b"), so this one need not be in it as it is.
+    public var path: String? {
+        var names: [String] = []
+        var node = self
+        while let parent = node.parent {
+            guard !node.isSuspicious else { return nil }
+            names.append(node.stored ?? node.name)
+            node = parent
+        }
+        return names.isEmpty ? nil : names.reversed().joined(separator: "/")
     }
 }
 
 public struct ZipTree {
     /// What is in the archive, as a folder.
-    public let root = ZipNode(.folder, "")
+    public let root = ZipNode(.folder, "", in: nil)
     public private(set) var files = 0
     public private(set) var folders = 0
     /// The entries that macOS adds for itself, which are in no folder here and in no sum.
@@ -73,7 +92,7 @@ public struct ZipTree {
                 own.date = own.date ?? entry.date
                 continue
             }
-            let node = ZipNode(entry.kind == .link ? .link : .file, ZipText.visible(path.last!),
+            let node = ZipNode(entry.kind == .link ? .link : .file, path.last!, in: above.last!,
                                isSuspicious: Self.isSuspicious(path.last!, isFirst: path.count == 1))
             node.size = entry.size
             node.compressedSize = entry.compressedSize
@@ -113,7 +132,7 @@ public struct ZipTree {
         if let node = known[place] {
             return node
         }
-        let node = ZipNode(.folder, ZipText.visible(name), isSuspicious: Self.isSuspicious(name, isFirst: isFirst))
+        let node = ZipNode(.folder, name, in: parent, isSuspicious: Self.isSuspicious(name, isFirst: isFirst))
         known[place] = node
         parent.children.append(node)
         folders += 1

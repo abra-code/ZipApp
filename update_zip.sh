@@ -168,14 +168,18 @@ esac
 
 # Without its sandbox Quick Look does not load the preview, and says so nowhere.
 if [ "$SYSTEM" = "Darwin" ]; then
-    _sandbox="$(/usr/bin/codesign -d --entitlements - --xml "$PREVIEW" 2>/dev/null \
-        | /usr/bin/plutil -extract 'com\.apple\.security\.app-sandbox' raw -o - - 2>/dev/null)"
-    [ "$_sandbox" = "true" ] || fail "the Quick Look preview lost its sandbox entitlement"
-    _archs="$(/usr/bin/lipo -archs "$PREVIEW/Contents/MacOS/ZipPreview" 2>/dev/null)"
-    case " $_archs " in
-        *" arm64 "*) case " $_archs " in *" x86_64 "*) ;; *) fail "the Quick Look preview has no x86_64 code" ;; esac ;;
-        *) fail "the Quick Look preview has no arm64 code" ;;
-    esac
+    # The same holds for the service in it that opens Zip.app.
+    for _bundle in "$PREVIEW" "$PREVIEW/Contents/XPCServices/ZipOpener.xpc"; do
+        _name="${_bundle##*/}"
+        _sandbox="$(/usr/bin/codesign -d --entitlements - --xml "$_bundle" 2>/dev/null \
+            | /usr/bin/plutil -extract 'com\.apple\.security\.app-sandbox' raw -o - - 2>/dev/null)"
+        [ "$_sandbox" = "true" ] || fail "$_name lost its sandbox entitlement"
+        _archs="$(/usr/bin/lipo -archs "$_bundle/Contents/MacOS/${_name%.*}" 2>/dev/null)"
+        case " $_archs " in
+            *" arm64 "*) case " $_archs " in *" x86_64 "*) ;; *) fail "$_name has no x86_64 code" ;; esac ;;
+            *) fail "$_name has no arm64 code" ;;
+        esac
+    done
     echo "  ${GREEN}Verify OK${RESET}: the Quick Look preview is universal and sandboxed"
 fi
 

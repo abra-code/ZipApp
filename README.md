@@ -19,7 +19,7 @@ On Linux the item is in the file manager's context menu, when the Command Engine
 
 ### Quick Look
 
-On macOS, Space on a zip archive in Finder shows its files and folders, without opening Zip. See [`Preview/README.md`](Preview/README.md).
+On macOS, Space on a zip archive in Finder shows its files and folders, without opening Zip. Select one there and click Extract... to get only that one. See [`Preview/README.md`](Preview/README.md).
 
 ### Linux
 

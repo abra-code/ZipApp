@@ -7,6 +7,10 @@ import QuickLookUI
 final class PreviewController: NSViewController, QLPreviewingController {
     private let list = ZipListView(frame: NSRect(x: 0, y: 0, width: 760, height: 520))
 
+    private var archive: URL?
+    private var isInFinder = false
+    private var isAsking = false
+
     override func loadView() {
         view = list
     }
@@ -20,7 +24,9 @@ final class PreviewController: NSViewController, QLPreviewingController {
         }
         do {
             let (directory, read) = try await withTaskCancellationHandler { try await reading.value } onCancel: { reading.cancel() }
+            archive = url  // Together with its list: what is selected there is looked for in it.
             list.show(directory, read.tree)
+            updateActions()
         } catch is CancellationError {
             throw CancellationError()
         } catch {
@@ -31,6 +37,54 @@ final class PreviewController: NSViewController, QLPreviewingController {
     override func viewDidAppear() {
         super.viewDidAppear()
         stopClickDelay()
+        // Quick Look does not tell an extension where it shows, but it shows in the app in front.
+        isInFinder = NSWorkspace.shared.frontmostApplication?.bundleIdentifier == "com.apple.finder"
+        updateActions()
+    }
+
+    /// Only in Finder: in an Open panel or a mail the archive is there for that app.
+    private func updateActions() {
+        guard isInFinder, let archive else {
+            list.actions = nil
+            return
+        }
+        // Quick Look has a button of its own for the app that opens the file by default.
+        let zip = Bundle.main.bundleURL.deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        let usual = NSWorkspace.shared.urlForApplication(toOpen: archive)
+        let isUsual = usual.flatMap { Bundle(url: $0)?.bundleIdentifier } == Bundle(url: zip)?.bundleIdentifier
+        list.actions = .init(openTitle: isUsual ? nil : "Open with Zip") { [weak self] in
+            self?.askZip()
+        } extract: { [weak self] item, isFolder in
+            self?.askZip(item, isFolder)
+        }
+    }
+
+    private func askZip(_ item: String? = nil, _ isFolder: Bool = false) {
+        guard let archive, !isAsking else { return }
+        isAsking = true  // The second click of a double click asks for nothing.
+        Task {
+            if await !Self.open(archive.path, item, isFolder) {
+                NSSound.beep()
+            }
+            try? await Task.sleep(for: .seconds(NSEvent.doubleClickInterval))
+            isAsking = false
+        }
+    }
+
+    /// Through the opener, as Quick Look's sandbox lets this process open nothing.
+    private nonisolated static func open(_ archive: String, _ item: String?, _ isFolder: Bool) async -> Bool {
+        let connection = NSXPCConnection(serviceName: "com.abracode.zip.preview.opener")
+        connection.remoteObjectInterface = NSXPCInterface(with: ZipOpening.self)
+        connection.resume()
+        defer { connection.invalidate() }
+        return await withCheckedContinuation { answer in
+            let opener = connection.remoteObjectProxyWithErrorHandler { @Sendable _ in answer.resume(returning: false) } as? ZipOpening
+            guard let opener else {
+                answer.resume(returning: false)
+                return
+            }
+            opener.open(archive: archive, item: item, isFolder: isFolder) { @Sendable in answer.resume(returning: $0) }
+        }
     }
 
     /// Quick Look opens the file on a double click, and its recognizer can hold back every click until it knows that no second

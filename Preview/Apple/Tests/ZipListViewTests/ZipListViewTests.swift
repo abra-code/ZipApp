@@ -4,6 +4,16 @@ import Testing
 @testable import ZipDirectory
 @testable import ZipListView
 
+/// Writes a picture of the view when ZIP_PREVIEW_PICTURES names a folder.
+@MainActor
+private func draw(_ view: ZipListView, as name: String) throws {
+    guard let folder = ProcessInfo.processInfo.environment["ZIP_PREVIEW_PICTURES"],
+          let bitmap = view.bitmapImageRepForCachingDisplay(in: view.bounds) else { return }
+    view.window?.backgroundColor = .windowBackgroundColor
+    view.cacheDisplay(in: view.bounds, to: bitmap)
+    try bitmap.representation(using: .png, properties: [:])?.write(to: URL(filePath: folder).appending(path: "\(name).png"))
+}
+
 @MainActor
 private func shown(_ name: String, width: Double, height: Double) throws -> (view: ZipListView, outline: NSOutlineView) {
     let fixture = URL(filePath: #filePath).deletingLastPathComponent().appending(path: "../../../Fixtures/\(name).zip").standardizedFileURL
@@ -18,11 +28,7 @@ private func shown(_ name: String, width: Double, height: Double) throws -> (vie
         view.show(message: ZipText.message(error))
     }
     view.layoutSubtreeIfNeeded()
-    if let folder = ProcessInfo.processInfo.environment["ZIP_PREVIEW_PICTURES"], let bitmap = view.bitmapImageRepForCachingDisplay(in: view.bounds) {
-        window.backgroundColor = .windowBackgroundColor
-        view.cacheDisplay(in: view.bounds, to: bitmap)
-        try bitmap.representation(using: .png, properties: [:])?.write(to: URL(filePath: folder).appending(path: "\(name)-\(Int(width)).png"))
-    }
+    try draw(view, as: "\(name)-\(Int(width))")
     let scroll = try #require(view.subviews.compactMap { $0 as? NSScrollView }.first)
     return (view, try #require(scroll.documentView as? NSOutlineView))
 }
@@ -102,4 +108,74 @@ extension ZipDirectory {
     }
     let folder = try icon("etc")
     #expect(try icon("passwd") !== folder)
+}
+
+@MainActor private final class Asked {
+    var items: [String] = []
+    var actions: ZipListView.Actions {
+        .init(openTitle: "Open with Zip") { self.items.append("open") } extract: { self.items.append("\($1 ? "folder" : "file") \($0)") }
+    }
+}
+
+@MainActor private func buttons(_ view: ZipListView) -> [NSButton] {
+    view.subviews.compactMap { $0 as? NSButton }.filter { !$0.isHidden }.sorted { $0.frame.minX < $1.frame.minX }
+}
+
+@MainActor private func select(_ name: String, in outline: NSOutlineView) {
+    // As a click does: selecting from code asks no delegate.
+    let row = names(outline).firstIndex(of: name)!
+    if outline.delegate!.outlineView!(outline, shouldSelectItem: outline.item(atRow: row)!) {
+        outline.selectRowIndexes([row], byExtendingSelection: false)
+    }
+}
+
+@MainActor @Test func theSelectedItemIsExtracted() throws {
+    let asked = Asked()
+    let (view, outline) = try shown("folders", width: 760, height: 520)
+    #expect(buttons(view).isEmpty)
+    select("README.md", in: outline)
+    #expect(outline.selectedRow == -1)  // Nothing to do with it yet.
+    view.actions = asked.actions
+    view.layoutSubtreeIfNeeded()
+    #expect(buttons(view).map(\.title) == ["Open with Zip", "Extract..."])
+    #expect(buttons(view).map(\.isEnabled) == [true, false])
+    let summary = try #require(view.subviews.compactMap { $0 as? NSTextField }.first { !$0.isHidden })
+    #expect(summary.frame.maxX <= buttons(view)[0].frame.minX)
+    select("README.md", in: outline)
+    #expect(buttons(view)[1].isEnabled)
+    try draw(view, as: "selected")
+    buttons(view)[1].performClick(nil)
+    outline.sortDescriptors = [NSSortDescriptor(key: "Name", ascending: false)]  // The selection stays on its item.
+    buttons(view)[1].performClick(nil)
+    select("src", in: outline)
+    buttons(view)[1].performClick(nil)
+    buttons(view)[0].performClick(nil)
+    #expect(asked.items == ["file project/README.md", "file project/README.md", "folder project/src", "open"])
+    view.show(.none, ZipTree([]))
+    #expect(!buttons(view)[1].isEnabled)
+}
+
+@MainActor @Test func buttonsShowOnlyWhereTheyMakeSense() throws {
+    let asked = Asked()
+    let (view, outline) = try shown("suspicious", width: 760, height: 520)
+    view.actions = asked.actions
+    select("..", in: outline)
+    #expect(outline.selectedRow == -1)
+    view.actions?.openTitle = nil  // Zip opens the archive by default.
+    view.layoutSubtreeIfNeeded()
+    #expect(buttons(view).map(\.title) == ["Extract..."])
+    let name = try #require(names(outline).first { $0.hasPrefix("evil") })
+    select(name, in: outline)
+    #expect(outline.selectedRow >= 0)
+    view.setFrameSize(NSSize(width: 300, height: 200))
+    view.layoutSubtreeIfNeeded()
+    #expect(buttons(view).isEmpty)
+    // Without the buttons there is nothing to select for.
+    #expect(outline.selectedRow == -1)
+    select(name, in: outline)
+    #expect(outline.selectedRow == -1)
+    view.setFrameSize(NSSize(width: 760, height: 520))
+    view.show(message: "No list")
+    view.layoutSubtreeIfNeeded()
+    #expect(buttons(view).isEmpty)
 }
