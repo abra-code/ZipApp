@@ -16,7 +16,7 @@ private func names() throws -> [String] {
 /// The listing of an archive as the fixtures' JSON files have it.
 private func listing(_ bytes: [UInt8], languages: [String]) -> NSDictionary {
     do {
-        let directory = try ZipDirectory(ZipSource(bytes), languages: languages)
+        let directory = try ZipDirectory(ZipSource(bytes), languages: languages, timeZone: .gmt)
         let tree = ZipTree(directory.entries)
         let flags = [("damaged", directory.isDamaged), ("incomplete", directory.isIncomplete || tree.isIncomplete),
                      ("split", directory.isSplit)]
@@ -208,4 +208,13 @@ private func archive(_ names: some Collection<String>, count stated: UInt16? = n
     let family = "\u{1f468}\u{200d}\u{1f469}\u{200d}\u{1f467} \u{e9} \u{5d0} \u{65e5}"
     #expect(ZipText.visible(family) == family)
     #expect(ZipText.visible(String(repeating: "a", count: 5000)) == String(repeating: "a", count: 1024) + "...")
+}
+
+@Test func anExactTimeShowsAsTheUsersClockTime() throws {
+    let bytes = try bytes("exact-time")
+    func hours(_ zone: String) throws -> [Int?] {
+        try ZipDirectory(ZipSource(bytes), timeZone: #require(TimeZone(identifier: zone))).entries.map(\.date?.hour)
+    }
+    #expect(try hours("America/New_York") == [3, 10, 18])  // The one in the middle has no exact time.
+    #expect(try hours("Asia/Kolkata") == [14, 10, 5])
 }

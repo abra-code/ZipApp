@@ -48,7 +48,8 @@ public struct ZipEntry: Equatable, Sendable {
     public var kind: Kind
     public var size: UInt64
     public var compressedSize: UInt64
-    /// As stored: the clock time where the archive was made, without a time zone. Nil when it is no date.
+    /// A clock time. The user's, when the archive has the exact time too, as those of macOS and Linux do. Else as stored: that
+    /// of the place where the archive was made, which it does not name. Nil when it is no date.
     public var date: DateComponents?
     public var isEncrypted: Bool
 }
@@ -74,10 +75,10 @@ public struct ZipDirectory: Equatable, Sendable {
         }
     }
 
-    /// `languages`: the user's, for names in a character set that the archive does not name.
+    /// `languages`: the user's, for names in a character set that the archive does not name. `timeZone`: for exact times.
     /// `isCancelled` is asked from time to time; the reading then throws CancellationError.
     public init(_ source: ZipSource, limits: Limits = Limits(), languages: [String] = Locale.preferredLanguages,
-                isCancelled: () -> Bool = { false }) throws {
+                timeZone: TimeZone = .current, isCancelled: () -> Bool = { false }) throws {
         let end = try End(source)
         isSplit = end.isSplit
         let bytes = try source.checkedRead(end.start, Int(min(end.size, UInt64(limits.bytes))))
@@ -87,7 +88,7 @@ public struct ZipDirectory: Equatable, Sendable {
             if records.count % 4096 == 0, isCancelled() {
                 throw CancellationError()
             }
-            guard let record = Record(bytes, at: &place) else { break }
+            guard let record = Record(bytes, at: &place, timeZone) else { break }
             records.append(record)
         }
         // A signature of the list may come after its last entry.
@@ -237,7 +238,7 @@ struct Record {
     var fileType: UInt32
 
     /// The record at `place`, which moves behind it; nil, and `place` stays, when none is there.
-    init?(_ bytes: [UInt8], at place: inout Int) {
+    init?(_ bytes: [UInt8], at place: inout Int, _ timeZone: TimeZone) {
         guard bytes.u32(place) == Self.signature, place <= bytes.count - Self.length,
               let madeBy = bytes.u16(place + 4), let flags = bytes.u16(place + 8),
               let time = bytes.u16(place + 12), let day = bytes.u16(place + 14),
@@ -256,11 +257,11 @@ struct Record {
         date = Self.date(day, time)
         // Unix, and what macOS writes.
         fileType = system == 3 || system == 19 ? (attributes >> 16) & 0xf000 : 0
-        readExtras(bytes, extraStart, commentStart)
+        readExtras(bytes, extraStart, commentStart, timeZone)
         place = commentStart + Int(commentLength)
     }
 
-    private mutating func readExtras(_ bytes: [UInt8], _ start: Int, _ end: Int) {
+    private mutating func readExtras(_ bytes: [UInt8], _ start: Int, _ end: Int, _ timeZone: TimeZone) {
         var place = start
         // Once for each record: an extra field can hold thousands of Unicode Paths for a name of 64 KB.
         var nameChecksum: UInt32?
@@ -277,6 +278,10 @@ struct Record {
                 }
                 if compressedSize == 0xffff_ffff, next + 8 <= to, let long = bytes.u64(next) {
                     compressedSize = long
+                }
+            case 0x5455:  // The seconds since 1970, if the first bit says that they are there.
+                if length >= 5, bytes[from] & 1 == 1, let seconds = bytes.u32(from + 1) {
+                    date = Self.date(secondsSince1970: Int(Int32(bitPattern: seconds)), timeZone) ?? date
                 }
             case 0x7075:  // Info-ZIP's Unicode Path: valid only for the name that it was made for.
                 if length > 5, bytes[from] == 1 {
@@ -300,6 +305,15 @@ struct Record {
             return nil
         }
         return date
+    }
+
+    /// Without Calendar, which is much slower, and there is one for each entry.
+    private static func date(secondsSince1970 seconds: Int, _ timeZone: TimeZone) -> DateComponents? {
+        var local = seconds + timeZone.secondsFromGMT(for: Date(timeIntervalSince1970: Double(seconds)))
+        var parts = tm()
+        guard gmtime_r(&local, &parts) != nil else { return nil }
+        return DateComponents(year: 1900 + Int(parts.tm_year), month: Int(parts.tm_mon) + 1, day: Int(parts.tm_mday),
+                              hour: Int(parts.tm_hour), minute: Int(parts.tm_min), second: Int(parts.tm_sec))
     }
 
     /// CRC-32.

@@ -111,6 +111,11 @@ def unicode_path(name, unicode_name):
     return struct.pack("<HH", 0x7075, len(data)) + data
 
 
+def exact_time(flags, seconds):
+    data = struct.pack("<Bi", flags, seconds)
+    return struct.pack("<HH", 0x5455, len(data)) + data
+
+
 def fixtures():
     text = b"The same line again and again.\n" * 40
     small = Entry("x", text).compressed
@@ -137,6 +142,10 @@ def fixtures():
         Entry("Zdj\u0119cia/", system=UNIX, mode=0o040755), Entry("Zdj\u0119cia/lato.jpg", b"123"), Entry("Zdj\u0119cia/.DS_Store", b"1234"),
         Entry("__MACOSX/", mode=0o040755), Entry("__MACOSX/Zdj\u0119cia/._lato.jpg", b"12345")]), listing(
         folder("Zdj\u0119cia", file("lato.jpg", 3, 3), date=DATE), hidden=3)
+    # The exact time beside the clock time; the listing has it for the time zone GMT. The second says that it has none.
+    yield "exact-time", archive([Entry("a", b"1", extra=exact_time(3, 1797755409)), Entry("b", b"1", extra=exact_time(2, 1797755409)),
+                                 Entry("c", b"1", extra=exact_time(1, -1))]), listing(
+        file("a", 1, 1, date="2026-12-20 08:30:09"), file("b", 1, 1), file("c", 1, 1, date="1969-12-31 23:59:59"))
     yield "utf8-flag", archive([Entry("\u65e5\u672c.txt", b"1", flags=UTF8, system=DOS)]), listing(file("\u65e5\u672c.txt", 1, 1))
     # The first PC's character set; the flag is on for the second one, whose bytes are no UTF-8.
     yield "cp437", archive([Entry("\u00e4\u00f6\u00fc.txt".encode("cp437"), b"1", system=DOS),

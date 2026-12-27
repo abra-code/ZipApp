@@ -48,7 +48,7 @@ public enum ZipText {
         ByteCountFormatter.string(fromByteCount: Int64(clamping: count), countStyle: .file)
     }
 
-    /// The archive's clock time, in the user's format.
+    /// An entry's clock time, in the user's format.
     public static func date(_ components: DateComponents?) -> String {
         // In a time zone without summer time, where every clock time exists.
         var calendar = Calendar(identifier: .gregorian)
