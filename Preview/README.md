@@ -21,7 +21,7 @@ If macOS shows only an icon, the extension is off: turn it on in System Settings
 
 - The list at the end of the archive, which is what every zip has. A crafted archive can give an entry another name at its content, which is the one that Zip.app shows.
 - The user's clock time for each date, when the archive has the exact time, as those made by macOS and Linux do. Else the clock time where the archive was made.
-- The hidden metadata files that macOS adds for itself (`__MACOSX`, `.DS_Store`) are left out, and the last line says how many.
+- The metadata files that macOS adds for itself (`__MACOSX`, `.DS_Store`) are left out, and nothing is said about them. Finder does not show them after unpacking either.
 - A lock marks an encrypted file. A triangle marks a name that would lead out of the place where the archive is unpacked, such as `..`.
 - An invisible character in a name, or one that turns the direction of the text, shows as its code (`<U+202E>`).
 - The first 200,000 entries, at most 64 MB of the list.

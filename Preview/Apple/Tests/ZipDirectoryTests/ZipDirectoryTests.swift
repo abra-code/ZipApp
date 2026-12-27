@@ -21,7 +21,7 @@ private func listing(_ bytes: [UInt8], languages: [String]) -> NSDictionary {
         let flags = [("damaged", directory.isDamaged), ("incomplete", directory.isIncomplete || tree.isIncomplete),
                      ("split", directory.isSplit)]
         return ["files": tree.files, "folders": tree.folders, "size": tree.root.size, "compressed": tree.root.compressedSize,
-                "hidden": tree.hidden, "encrypted": tree.encryptedFiles, "flags": flags.filter(\.1).map(\.0),
+                "encrypted": tree.encryptedFiles, "flags": flags.filter(\.1).map(\.0),
                 "tree": tree.root.children.map(line)] as NSDictionary
     } catch {
         return ["error": "\(error)"]
@@ -79,7 +79,7 @@ private struct Dice: RandomNumberGenerator {
             // The answer may be anything; a read outside the file stops the test.
             guard let directory = try? ZipDirectory(ZipSource(damaged), languages: ["ja"]) else { continue }
             let tree = ZipTree(directory.entries)
-            #expect(tree.files + tree.hidden <= directory.entries.count)
+            #expect(tree.files <= directory.entries.count)
             _ = ZipText.summary(directory, tree)
         }
     }
@@ -174,7 +174,7 @@ private func archive(_ names: some Collection<String>, count stated: UInt16? = n
     }
     #expect(try summary("folders") == "4 files, 2 folders. \(ZipText.bytes(1255)), \(ZipText.bytes(55)) compressed")
     #expect(try summary("one-file").hasPrefix("1 file. "))
-    #expect(try summary("macos").hasSuffix(". 3 macOS hidden metadata files not shown"))
+    #expect(try summary("macos") == "1 file, 1 folder. \(ZipText.bytes(3)), \(ZipText.bytes(3)) compressed")  // No word on macOS's own files.
     #expect(try summary("encrypted").hasSuffix(". Partly encrypted"))
     #expect(try summary("damaged-record").hasSuffix(". The list is damaged and ends early"))
     #expect(try summary("damaged-record", isShort: true).hasSuffix(", incomplete"))

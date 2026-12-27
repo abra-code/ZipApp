@@ -5,7 +5,7 @@ The expected listings are written out here by hand, not computed by a reader. Ru
 
     python3 make_fixtures.py
 
-Listing: "error" (a word, then nothing else), or "files", "folders", "size", "compressed", "hidden", "encrypted" (numbers),
+Listing: "error" (a word, then nothing else), or "files", "folders", "size", "compressed", "encrypted" (numbers),
 "flags" ("damaged", "incomplete", "split") and "tree": [kind, name, size, compressed size, date, marks, children], in the
 order of the archive. A folder's sizes are the sums of its files. Marks: "e" encrypted, "s" suspicious name.
 """
@@ -99,10 +99,10 @@ def encrypted(tree):
     return sum((node[0] != "folder" and "e" in node[5]) + encrypted(node[6] if len(node) > 6 else []) for node in tree)
 
 
-def listing(*tree, hidden=0, flags=()):
+def listing(*tree, flags=()):
     tree = list(tree)
     return {"files": count(tree, ("file", "link")), "folders": count(tree, ("folder",)), "size": sum(n[2] for n in tree),
-            "compressed": sum(n[3] for n in tree), "hidden": hidden, "encrypted": encrypted(tree), "flags": list(flags),
+            "compressed": sum(n[3] for n in tree), "encrypted": encrypted(tree), "flags": list(flags),
             "tree": tree}
 
 
@@ -137,11 +137,11 @@ def fixtures():
     # A comment that holds an end record of its own, which leads nowhere.
     yield "comment-with-end", archive([Entry("a.txt", b"a")], comment=end(7, 4000, 9000) + b"!"), listing(file("a.txt", 1, 1))
 
-    # macOS: UTF-8 without the flag that says so, and its hidden metadata files.
+    # macOS: UTF-8 without the flag that says so, and its metadata files, which no listing has.
     yield "macos", archive([
         Entry("Zdj\u0119cia/", system=UNIX, mode=0o040755), Entry("Zdj\u0119cia/lato.jpg", b"123"), Entry("Zdj\u0119cia/.DS_Store", b"1234"),
         Entry("__MACOSX/", mode=0o040755), Entry("__MACOSX/Zdj\u0119cia/._lato.jpg", b"12345")]), listing(
-        folder("Zdj\u0119cia", file("lato.jpg", 3, 3), date=DATE), hidden=3)
+        folder("Zdj\u0119cia", file("lato.jpg", 3, 3), date=DATE))
     # The exact time beside the clock time; the listing has it for the time zone GMT. The second says that it has none.
     yield "exact-time", archive([Entry("a", b"1", extra=exact_time(3, 1797755409)), Entry("b", b"1", extra=exact_time(2, 1797755409)),
                                  Entry("c", b"1", extra=exact_time(1, -1))]), listing(

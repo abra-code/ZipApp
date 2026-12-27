@@ -1,4 +1,4 @@
-{"files": 3, "folders": 1, "size": 4, "compressed": 4, "hidden": 0, "encrypted": 0, "flags": [], "tree": [
+{"files": 3, "folders": 1, "size": 4, "compressed": 4, "encrypted": 0, "flags": [], "tree": [
  ["file", "a", 1, 1, "2026-12-20 10:30:08", ""],
  ["file", "a", 2, 2, "2026-12-20 10:30:08", ""],
  ["folder", "a", 1, 1, "2026-12-20 10:30:08", "", [

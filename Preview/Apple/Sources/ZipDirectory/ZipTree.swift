@@ -55,8 +55,6 @@ public struct ZipTree {
     public let root = ZipNode(.folder, "", in: nil)
     public private(set) var files = 0
     public private(set) var folders = 0
-    /// The entries that macOS adds for itself, which are in no folder here and in no sum.
-    public private(set) var hidden = 0
     public private(set) var encryptedFiles = 0
 
     /// The folders end here: what is in further ones is left out, as an archive of 64 MB can name millions of them.
@@ -76,7 +74,6 @@ public struct ZipTree {
         for entry in entries {
             let path = Self.path(entry)
             if Self.isMetadata(path) {
-                hidden += 1
                 continue
             }
             if folders + path.count > Self.mostFolders {
@@ -139,7 +136,8 @@ public struct ZipTree {
         return node
     }
 
-    /// What macOS puts into an archive for its own use.
+    /// What macOS puts into an archive for its own use, and takes out again when it unpacks it. It is in no folder here and in
+    /// no sum, and the user is not told.
     private static func isMetadata(_ path: [String]) -> Bool {
         path.first == "__MACOSX" || path.last == ".DS_Store"
     }
