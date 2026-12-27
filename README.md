@@ -17,6 +17,10 @@ The Services menu in Finder has "View Contents with Zip" for zip archives, inclu
 
 On Linux the item is in the file manager's context menu, when the Command Engine's package for that file manager is installed and Zip is on the desktop's app list.
 
+### Quick Look
+
+On macOS, Space on a zip archive in Finder shows its files and folders, without opening Zip. See [`Preview/README.md`](Preview/README.md).
+
 ### Linux
 
 The same bundle source builds on Linux: run `./update_zip.sh`, which builds the `archive` helper, then build Zip.app with AppletBuilder for Linux, which also lists the libraries the helper needs for the applet's installer. An applet built on one system does not run on the other: copy the folder and build it there.
@@ -65,7 +69,7 @@ The `archive` helper links the same system `libarchive` that backs `bsdtar` and 
 |---|---|---|
 | archive | `Contents/Helpers/archive` | Does all the zip work: lists, reads, extracts, creates and encrypts through libarchive, and adds and deletes entries in place; source in `archive/` |
 
-The bundled binary and the embedded Python runtime are not committed to the repository (`Contents/Helpers/` and `Contents/Library/Python` are gitignored). Build the helper, embed it, and re-sign the app in one step with:
+The bundled binary and the embedded Python runtime are not committed to the repository (`Contents/Helpers/`, `Contents/PlugIns/` and `Contents/Library/Python` are gitignored). Build the helper, embed it, and re-sign the app in one step with:
 
 ```bash
 ./update_zip.sh
@@ -92,13 +96,13 @@ Zip is a Command Workshop (formerly OMC) 6 applet. The Command Engine handles th
 
 ## Building and Signing
 
-`./update_zip.sh` is the whole build: it builds the `archive` helper (see [`archive/README.md`](archive/README.md)), embeds it in `Contents/Helpers/`, re-signs the bundle, and verifies the embedded binary still answers to every verb and flag the scripts emit.
+`./update_zip.sh` is the whole build: it builds the `archive` helper (see [`archive/README.md`](archive/README.md)), embeds it in `Contents/Helpers/`, on macOS builds the Quick Look preview into `Contents/PlugIns/`, re-signs the bundle, and verifies the embedded binary still answers to every verb and flag the scripts emit.
 
 ```bash
 ./update_zip.sh                                            # ad-hoc (local use)
 ./update_zip.sh --identity="Developer ID Application: ..."  # for distribution
 ./update_zip.sh --debug                                    # embed a debug helper (do not ship)
-./update_zip.sh --skip-build                               # re-sign only, reusing the embedded helper
+./update_zip.sh --skip-build                               # re-sign only, reusing the embedded helper and preview
 ```
 
 After changing scripts or UI JSON without touching the helper, `--skip-build` is enough to re-seal the bundle. `update_zip.sh` delegates signing to `codesign_applet.sh`, which can also be run directly:

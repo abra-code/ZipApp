@@ -1,0 +1,94 @@
+import AppKit
+import Testing
+
+@testable import ZipDirectory
+@testable import ZipListView
+
+@MainActor
+private func shown(_ name: String, width: Double, height: Double) throws -> (view: ZipListView, outline: NSOutlineView) {
+    let fixture = URL(filePath: #filePath).deletingLastPathComponent().appending(path: "../../../Fixtures/\(name).zip").standardizedFileURL
+    let view = ZipListView(frame: NSRect(x: 0, y: 0, width: width, height: height))
+    let window = NSWindow(contentRect: view.frame, styleMask: .borderless, backing: .buffered, defer: false)
+    window.isReleasedWhenClosed = false
+    window.contentView = view
+    do {
+        let directory = try ZipDirectory(ZipSource([UInt8](try Data(contentsOf: fixture))), languages: ["en"])
+        view.show(directory, ZipTree(directory.entries))
+    } catch {
+        view.show(message: ZipText.message(error))
+    }
+    view.layoutSubtreeIfNeeded()
+    if let folder = ProcessInfo.processInfo.environment["ZIP_PREVIEW_PICTURES"], let bitmap = view.bitmapImageRepForCachingDisplay(in: view.bounds) {
+        window.backgroundColor = .windowBackgroundColor
+        view.cacheDisplay(in: view.bounds, to: bitmap)
+        try bitmap.representation(using: .png, properties: [:])?.write(to: URL(filePath: folder).appending(path: "\(name)-\(Int(width)).png"))
+    }
+    let scroll = try #require(view.subviews.compactMap { $0 as? NSScrollView }.first)
+    return (view, try #require(scroll.documentView as? NSOutlineView))
+}
+
+@MainActor
+private func names(_ outline: NSOutlineView) -> [String] {
+    (0..<outline.numberOfRows).compactMap { (outline.item(atRow: $0) as? ZipNode)?.name }
+}
+
+@MainActor
+private func texts(_ view: ZipListView) -> [String] {
+    view.subviews.filter { !$0.isHidden }.compactMap { ($0 as? NSTextField)?.stringValue }
+}
+
+@MainActor @Test func aSmallArchiveIsOpen() throws {
+    let (view, outline) = try shown("folders", width: 760, height: 520)
+    #expect(names(outline) == ["project", "src", "README.md", "top.txt"])
+    #expect(outline.tableColumns.filter { !$0.isHidden }.count == 4)
+    #expect(texts(view).first?.hasPrefix("4 files, 2 folders. ") == true)
+    #expect(!outline.acceptsFirstResponder)
+    for row in 0..<outline.numberOfRows {
+        for column in 0..<4 {
+            let label = try #require((outline.view(atColumn: column, row: row, makeIfNecessary: true) as? NSTableCellView)?.textField)
+            label.superview?.layoutSubtreeIfNeeded()
+            #expect(label.cell!.expansionFrame(withFrame: label.bounds, in: label).isEmpty, "\(label.stringValue) is cut")
+        }
+    }
+}
+
+@MainActor @Test func theFolderThatEverythingIsInOpensInASmallViewToo() throws {
+    let (view, outline) = try shown("macos", width: 230, height: 90)
+    #expect(names(outline) == ["Zdj\u{119}cia", "lato.jpg"])
+    #expect(outline.tableColumns.filter { !$0.isHidden }.map(\.title) == ["Name"])
+    #expect(texts(view) == ["1 file, \(ZipText.bytes(3))"])
+    let (_, closed) = try shown("folders", width: 300, height: 90)
+    #expect(names(closed) == ["project", "top.txt"])
+    #expect(closed.tableColumns.filter { !$0.isHidden }.map(\.title) == ["Name", "Size"])
+}
+
+@MainActor @Test func aHeaderSorts() throws {
+    let (_, outline) = try shown("suspicious", width: 760, height: 40)
+    let byName = names(outline)
+    outline.sortDescriptors = [NSSortDescriptor(key: "Name", ascending: false)]
+    #expect(names(outline).prefix(4) == [byName[3], byName[2], byName[1], byName[0]])  // The folders stay first.
+    let (_, sizes) = try shown("folders", width: 760, height: 520)
+    sizes.sortDescriptors = [NSSortDescriptor(key: "Size", ascending: true)]
+    #expect(names(sizes).last == "top.txt")
+}
+
+@MainActor @Test func anotherArchiveTakesThePlace() throws {
+    let (view, outline) = try shown("folders", width: 760, height: 520)
+    let directory = ZipDirectory.none
+    view.show(directory, ZipTree([]))
+    view.layoutSubtreeIfNeeded()
+    #expect(outline.numberOfRows == 0)
+    view.show(message: "No list")
+    view.layoutSubtreeIfNeeded()
+    #expect(texts(view) == ["No list"])
+}
+
+extension ZipDirectory {
+    static var none: ZipDirectory { try! ZipDirectory(ZipSource([0x50, 0x4b, 5, 6] + [UInt8](repeating: 0, count: 18))) }
+}
+
+@MainActor @Test func everyListAndMessageCanBeDrawn() throws {
+    for name in ["encrypted", "damaged-record", "damaged-start", "zip64", "deep", "empty"] {
+        _ = try shown(name, width: 500, height: 200)
+    }
+}

@@ -10,11 +10,14 @@
 #               through it,
 #               so the bundle without it does nothing at all.
 #
-# archive builds in seconds, so it is rebuilt every run unless --skip-build.
+# Both build in seconds, so they are rebuilt every run unless --skip-build.
 #
 # On macOS it is built UNIVERSAL (arm64 + x86_64) to match the app, so nothing is
 # thinned, and codesigning is delegated to codesign_applet.sh. On Linux it is built
 # for this machine and nothing is signed.
+#
+# On macOS it also builds the Quick Look preview of zip archives (Preview/Apple) into
+# Zip.app/Contents/PlugIns/ZipPreview.appex, universal too.
 #
 # Nothing else needs embedding: archive links the OS copy of libarchive rather
 # than bundling one, so Helpers holds the single binary and no license texts.
@@ -46,7 +49,7 @@ while [ $# -gt 0 ]; do
             echo
             echo "  --debug          embed a debug build (native arch, -O0 -g, unstripped)"
             echo "                   instead of the universal release build"
-            echo "  --skip-build     reuse the already-embedded archive binary"
+            echo "  --skip-build     reuse the already-embedded archive binary and Quick Look preview"
             echo "  --identity=CERT  codesign identity passed to codesign_applet.sh ('-' = ad-hoc, default)"
             echo "  --no-codesign    skip the codesign_applet.sh step"
             exit 0 ;;
@@ -62,6 +65,8 @@ APP_BUNDLE=""
 for _c in "$SCRIPT_DIR"/*.app; do [ -d "$_c" ] && { APP_BUNDLE="$_c"; break; }; done
 [ -n "$APP_BUNDLE" ] || fail "No .app bundle found in $SCRIPT_DIR"
 HELPERS_DIR="$APP_BUNDLE/Contents/Helpers"
+PREVIEW_DIR="$SCRIPT_DIR/Preview/Apple"
+PREVIEW="$APP_BUNDLE/Contents/PlugIns/ZipPreview.appex"
 
 echo
 echo "==== Updating $(basename "$APP_BUNDLE") ($CONFIG) ===="
@@ -118,6 +123,21 @@ else
     echo "  ${YELLOW}WARNING: the embedded archive is not universal ($_archs) - do not ship this bundle.${RESET}"
 fi
 
+# The Quick Look preview. It is always a release build. Its own signature carries the
+# sandbox that Quick Look asks for, which codesign_applet.sh keeps when it signs again.
+if [ "$SYSTEM" = "Darwin" ]; then
+    if [ "$DO_BUILD" = "yes" ]; then
+        "$PREVIEW_DIR/build.sh"
+        _status=$?
+        [ "$_status" -eq 0 ] || fail "Preview/Apple/build.sh failed"
+        /bin/mkdir -p "$APP_BUNDLE/Contents/PlugIns" || fail "Could not create $APP_BUNDLE/Contents/PlugIns"
+        /bin/rm -rf "$PREVIEW" || fail "Could not remove the old $PREVIEW"
+        /bin/cp -R "$PREVIEW_DIR/build/ZipPreview.appex" "$PREVIEW" || fail "Could not copy the Quick Look preview"
+        echo "  ${GREEN}Built${RESET} the Quick Look preview"
+    fi
+    [ -d "$PREVIEW" ] || fail "No Quick Look preview at $PREVIEW (drop --skip-build)."
+fi
+
 # Sweep Finder droppings out of Helpers before signing.
 /usr/bin/find "$HELPERS_DIR" -name ".DS_Store" -delete 2>/dev/null
 
@@ -145,6 +165,19 @@ case "$_usage" in
     usage*) echo "  ${GREEN}Verify OK${RESET}: archive launches" ;;
     *) fail "archive did not print its usage banner - build/link/sign failure." ;;
 esac
+
+# Without its sandbox Quick Look does not load the preview, and says so nowhere.
+if [ "$SYSTEM" = "Darwin" ]; then
+    _sandbox="$(/usr/bin/codesign -d --entitlements - --xml "$PREVIEW" 2>/dev/null \
+        | /usr/bin/plutil -extract 'com\.apple\.security\.app-sandbox' raw -o - - 2>/dev/null)"
+    [ "$_sandbox" = "true" ] || fail "the Quick Look preview lost its sandbox entitlement"
+    _archs="$(/usr/bin/lipo -archs "$PREVIEW/Contents/MacOS/ZipPreview" 2>/dev/null)"
+    case " $_archs " in
+        *" arm64 "*) case " $_archs " in *" x86_64 "*) ;; *) fail "the Quick Look preview has no x86_64 code" ;; esac ;;
+        *) fail "the Quick Look preview has no arm64 code" ;;
+    esac
+    echo "  ${GREEN}Verify OK${RESET}: the Quick Look preview is universal and sandboxed"
+fi
 
 # Every verb Contents/Resources/Scripts invokes. The app is a front end for these
 # and nothing else, so a missing one is a dead command rather than a degraded
