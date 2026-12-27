@@ -1,0 +1,23 @@
+{"files": 7, "folders": 7, "size": 7, "compressed": 7, "hidden": 0, "encrypted": 0, "flags": [], "tree": [
+ ["folder", "..", 1, 1, null, "s", [
+  ["file", "up.txt", 1, 1, "2026-12-20 10:30:08", ""]
+ ]],
+ ["folder", "/", 1, 1, null, "s", [
+  ["folder", "etc", 1, 1, null, "", [
+   ["file", "passwd", 1, 1, "2026-12-20 10:30:08", ""]
+  ]]
+ ]],
+ ["folder", "C:", 1, 1, null, "s", [
+  ["file", "run.exe", 1, 1, "2026-12-20 10:30:08", ""]
+ ]],
+ ["folder", "a", 1, 1, null, "", [
+  ["folder", "b", 1, 1, null, "", [
+   ["folder", ".", 1, 1, null, "", [
+    ["file", "c.txt", 1, 1, "2026-12-20 10:30:08", ""]
+   ]]
+  ]]
+ ]],
+ ["file", "evil<U+202E>gpj.exe", 1, 1, "2026-12-20 10:30:08", ""],
+ ["file", "line<U+000A>break<U+0000>.txt", 1, 1, "2026-12-20 10:30:08", ""],
+ ["file", "(no name)", 1, 1, "2026-12-20 10:30:08", ""]
+]}

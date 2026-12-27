@@ -7,3 +7,6 @@ Zip.app/Contents/_CodeSignature
 Private
 archive/build
 Zip.app/Contents/Helpers
+Zip.app/Contents/PlugIns
+Preview/Apple/build
+.build
