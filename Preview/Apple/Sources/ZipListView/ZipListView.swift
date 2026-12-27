@@ -212,7 +212,7 @@ public final class ZipListView: NSView {
     /// The system's icon for the type of the name; nothing of the archive decides it.
     private func icon(_ node: ZipNode) -> NSImage {
         let type = switch node.kind {
-        case .folder: ""
+        case .folder: "//"  // No extension has a slash, and a file may have none.
         case .link: "/"
         case .file: (node.name as NSString).pathExtension.lowercased()
         }

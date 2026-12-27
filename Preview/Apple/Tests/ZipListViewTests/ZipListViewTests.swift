@@ -92,3 +92,14 @@ extension ZipDirectory {
         _ = try shown(name, width: 500, height: 200)
     }
 }
+
+@MainActor @Test func aFileWithoutAnExtensionDoesNotLookLikeAFolder() throws {
+    let (_, outline) = try shown("suspicious", width: 760, height: 520)
+    outline.expandItem(nil, expandChildren: true)
+    func icon(_ name: String) throws -> NSImage {
+        let row = try #require(names(outline).firstIndex(of: name))
+        return try #require((outline.view(atColumn: 0, row: row, makeIfNecessary: true) as? NSTableCellView)?.imageView?.image)
+    }
+    let folder = try icon("etc")
+    #expect(try icon("passwd") !== folder)
+}
