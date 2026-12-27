@@ -1,8 +1,11 @@
-# Quick Look preview of zip archives
+# Preview of zip archives in Finder and GNOME Files
 
-Press Space on a `.zip` in Finder and see what is in it: folders that open with a click, sizes and dates, and the totals. Nothing is unpacked, unless you select a file or folder and click Extract... The preview is an extension inside Zip.app. It is for macOS 14.6 and later; there is none for Linux yet.
+Press Space on a `.zip` and see what is in it: folders that open with a click, sizes and dates, and the totals. Nothing is unpacked, unless you select a file or folder on macOS and click Extract...
 
-## Using it
+- On macOS 14.6 and later the preview is a Quick Look extension inside Zip.app.
+- On Linux it is a viewer for Sushi, the program that shows the previews of GNOME Files. It works without Zip.
+
+## Using it on macOS
 
 1. Move Zip.app to the Applications folder and open it once.
 2. Select a zip archive in Finder and press Space.
@@ -17,6 +20,18 @@ If macOS shows only an icon, the extension is off: turn it on in System Settings
 - In a narrow place, such as Finder's column view, there are fewer columns, and no buttons: a click on a folder opens it there too.
 - `.jar` and `.war` files show too, as they are zip archives. Office documents, e-books and the like keep their own previews.
 
+## Using it on Linux
+
+1. Install Sushi if Space shows nothing in Files: the package is `gnome-sushi` on Debian and Ubuntu, `sushi` on Fedora. The systems are Debian 13, Ubuntu 26.04, Fedora 42 and newer ones.
+2. Unpack `zip-preview-<version>-linux.tar.gz` and run `./install.sh` in it, or `Linux/install.sh` here. It needs no root, and `--remove` takes the preview out again.
+3. Select a zip archive in Files and press Space.
+
+- A click on a folder opens or closes it. A click on a header sorts. The pointer over a name shows all of it.
+- The keys belong to Sushi: the arrows go to the next file, and in Sushi 51 and later Delete moves the archive to the trash. So the list never takes them.
+- The first 2,000 rows of a folder show, and how many more there are.
+- Other files that are zip archives show too, such as `.jar`, `.apk` and `.epub`, unless Sushi has a viewer for them, as it does for office documents.
+- There is no Extract... button. The button at the top opens the archive in its default app.
+
 ## What it shows
 
 - The list at the end of the archive, which is what every zip has. A crafted archive can give an entry another name at its content, which is the one that Zip.app shows.
@@ -25,7 +40,7 @@ If macOS shows only an icon, the extension is off: turn it on in System Settings
 - A lock marks an encrypted file. A triangle marks a name that would lead out of the place where the archive is unpacked, such as `..`.
 - An invisible character in a name, or one that turns the direction of the text, shows as its code (`<U+202E>`).
 - The first 200,000 entries, at most 64 MB of the list.
-- An archive that is only in the cloud is not downloaded for a preview.
+- On macOS, an archive that is only in the cloud is not downloaded for a preview.
 
 ## Building
 
@@ -39,4 +54,8 @@ cd Apple && swift test
 - `Apple/Sources/ZipListView`: the view. With `ZIP_PREVIEW_PICTURES=<folder>` its tests write pictures of it there.
 - `Apple/Extension`: what Quick Look loads.
 - `Apple/Opener`: a service in the extension that opens Zip.app, since Quick Look's sandbox lets the extension itself open nothing. It is sandboxed too, and can send one command only, `Zip.from.preview`, to the Zip.app it is in.
-- `Fixtures`: small archives and the listing that each must give. `make_fixtures.py` makes both.
+- `Linux`: the viewer. `Linux/package.sh` makes its package, on Linux.
+  - `zip-directory.js` and `zip-tree.js`: the same reader, names, folders and texts as in `Apple/Sources/ZipDirectory`, in JavaScript, which is what Sushi loads. `zip-file.js` reads the file with GNOME's libraries.
+  - `sushi-gtk3`: the viewer for Sushi up to 50. `sushi-gtk4`: the one for Sushi 51 and later. `zip-list.js` is what both share.
+  - `tests`: run `TZ=UTC node --test` and, on Linux, `TZ=UTC gjs -m tests/gjs-check.js` in `Linux`.
+- `Fixtures`: small archives and the listing that both readers must give. `make_fixtures.py` makes both.
