@@ -33,6 +33,18 @@
     },
     {
       "NAME": "Zip",
+      "COMMAND_ID": "Zip.from.preview",
+      "ACTIVATION_MODE": "act_always",
+      "EXECUTION_MODE": "exe_script_file",
+      "URL_INVOCABLE": true,
+      "ACTIONUI_WINDOW": {
+        "JSON_NAME": "Zip",
+        "END_CANCEL_SUBCOMMAND_ID": "Zip.window.close",
+        "IS_BLOCKING": false
+      }
+    },
+    {
+      "NAME": "Zip",
       "COMMAND_ID": "Zip.window.close",
       "EXECUTION_MODE": "exe_script_file",
       "WAIT_FOR_TASK_COMPLETION": true

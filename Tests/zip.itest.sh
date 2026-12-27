@@ -107,3 +107,22 @@ check "no alert" "0" "$(alerts_count)"
 check "the working folder was removed" "0" "$(work_dirs)"
 check_contains "and the window is closed" "-32602" "$(itest_close "$window" 2>&1)"
 check "the archives are untouched" "" "$(/usr/bin/cmp "$ARCHIVE" "$ITEST_WORK/copy.zip" 2>&1)"
+
+section "The Quick Look preview asks for one item"
+# The text of the link that the preview's opener makes. The chooser is that of Extract.
+OUT3="$ITEST_WORK/out3"
+/bin/mkdir -p "$OUT3"
+itest_panels_clear
+alerts_reset
+itest_answer_open "$OUT3"
+before="$(itest_windows)"
+itest_run Zip.from.preview --text "archive=$ARCHIVE&folder=src%2Fdocs" > /dev/null
+itest_wait_idle 60
+window="$(itest_new_window "$before")"
+check "a document window opened" "yes" "$([ -n "$window" ] && printf yes || printf no)"
+check "a folder chooser was asked for" "true false" "$(itest_panel last canChooseDirectories) $(itest_panel last canChooseFiles)"
+check "the folder was extracted, and nothing else" "$OUT3/docs/b.txt" "$(/usr/bin/find "$OUT3" -type f)"
+check "the status reports where" "Extracted 1 item to $OUT3/docs" "$(itest_value "$window" "$ID_STATUS")"
+check "no alert" "0" "$(alerts_count)"
+itest_close "$window" > /dev/null
+itest_wait_idle 60

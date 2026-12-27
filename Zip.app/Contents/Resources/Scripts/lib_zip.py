@@ -18,6 +18,7 @@ import stat
 import struct
 import subprocess
 import tempfile
+import unicodedata
 import urllib.parse
 
 # --- OMC environment ------------------------------------------------------
@@ -1103,6 +1104,74 @@ def load_archive(path):
         return True
     finally:
         hide_progress()
+
+
+# --- The Quick Look preview -----------------------------------------------
+def request_from_preview(text):
+    """(archive, item, is it a folder) as Preview/Apple/Opener writes them:
+    "archive=<path>", then "&file=<path in the archive>" or "&folder=<...>" when
+    an item is selected, each percent-encoded. None when it is anything else."""
+    try:
+        fields = urllib.parse.parse_qs(text, keep_blank_values=True,
+                                       strict_parsing=True, errors="strict")
+    except ValueError:
+        return None
+    archives = fields.pop("archive", [])
+    items = [(value, kind == "folder") for kind, values in fields.items() for value in values]
+    if len(archives) != 1 or len(items) > 1 or not set(fields) <= {"file", "folder"}:
+        return None
+    item, isdir = items[0] if items else ("", False)
+    if not os.path.isabs(archives[0]) or "\0" in archives[0] or (items and not item):
+        return None
+    return archives[0], item, isdir
+
+
+def find_item(path, isdir):
+    """The one item of the open archive that the preview calls `path`, in the
+    spelling of the model. None when there is none, or more than one.
+
+    The preview reads the names itself, and the two readers can differ: an old
+    character set, a backslash. libarchive also lists some names decomposed on
+    macOS. Extracting a wrong item must not happen, so all but the composition of
+    the letters has to be equal, and a file and a folder of one name count as
+    none: ziptool would take the folder for either. Files of exactly the same
+    name are one item in Zip, everywhere."""
+    wanted = unicodedata.normalize("NFC", path)
+    found = [(row[0], row[1] == "1") for row in _read_model_rows()
+             if unicodedata.normalize("NFC", row[0]).rstrip("/") == wanted]
+    if len(found) != 1 or found[0][1] != isdir:
+        return None
+    return found[0][0]
+
+
+def open_from_preview(text):
+    request = request_from_preview(text)
+    if request is None:
+        new_archive()
+        log("a request that is not the preview's")
+        return
+    archive, item, isdir = request
+    if not os.path.isfile(archive) or not load_archive(archive):
+        new_archive()
+        alert("\"%s\" could not be opened as a zip archive." % os.path.basename(archive),
+              level="caution")
+        return
+    if not item:
+        return
+    found = find_item(item, isdir)
+    if found is None:
+        alert("\"%s\" cannot be extracted from the preview: Zip did not find exactly one "
+              "item of that name. Select it in the list and click Extract."
+              % item.rsplit("/", 1)[-1], level="caution")
+        return
+    # The folder that it is in, so that the window shows what is being extracted.
+    parent = found.rstrip("/").rpartition("/")[0]
+    populate_level(parent + "/" if parent else "")
+    pb_set(PB_SEL_PATH, path_encode(found))
+    pb_set(PB_SEL_ISDIR, "1" if isdir else "0")
+    set_status(arc_location(found))
+    # It asks for the folder, and later for the password if there is one.
+    subprocess.run([NEXT_CMD, CMD_GUID, "Zip.extract.selected"], capture_output=True)
 
 
 def helper_runs():
