@@ -58,7 +58,12 @@ omc_run Zip.add.files
 check_status "the handler succeeded" 0
 check "there is still one of it" "2" "$(zip_count "$(work)")"
 both="$(zip_content "$(work)" "$composed" 2>/dev/null)$(zip_content "$(work)" "$decomposed" 2>/dev/null)"
-check_contains "with the new content" "new content" "$both"
+# The spelling the archive does not have reads as UNREADABLE
+case "$both" in
+    *"new content"*) has_new="yes" ;;
+    *) has_new="$both" ;;
+esac
+check "with the new content" "yes" "$has_new"
 
 section "cumulative: the window never wrote to a view id it does not declare"
 check "no undeclared ids"                     ""  "$(ui_unknown_writes)"
