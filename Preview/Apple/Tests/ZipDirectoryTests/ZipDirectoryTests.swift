@@ -174,7 +174,7 @@ private func archive(_ names: some Collection<String>, count stated: UInt16? = n
     }
     #expect(try summary("folders") == "4 files, 2 folders. \(ZipText.bytes(1255)), \(ZipText.bytes(55)) compressed")
     #expect(try summary("one-file").hasPrefix("1 file. "))
-    #expect(try summary("macos").hasSuffix(". 3 macOS helper files not shown"))
+    #expect(try summary("macos").hasSuffix(". 3 macOS hidden metadata files not shown"))
     #expect(try summary("encrypted").hasSuffix(". Partly encrypted"))
     #expect(try summary("damaged-record").hasSuffix(". The list is damaged and ends early"))
     #expect(try summary("damaged-record", isShort: true).hasSuffix(", incomplete"))

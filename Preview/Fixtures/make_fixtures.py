@@ -137,7 +137,7 @@ def fixtures():
     # A comment that holds an end record of its own, which leads nowhere.
     yield "comment-with-end", archive([Entry("a.txt", b"a")], comment=end(7, 4000, 9000) + b"!"), listing(file("a.txt", 1, 1))
 
-    # macOS: UTF-8 without the flag that says so, and its helper files.
+    # macOS: UTF-8 without the flag that says so, and its hidden metadata files.
     yield "macos", archive([
         Entry("Zdj\u0119cia/", system=UNIX, mode=0o040755), Entry("Zdj\u0119cia/lato.jpg", b"123"), Entry("Zdj\u0119cia/.DS_Store", b"1234"),
         Entry("__MACOSX/", mode=0o040755), Entry("__MACOSX/Zdj\u0119cia/._lato.jpg", b"12345")]), listing(

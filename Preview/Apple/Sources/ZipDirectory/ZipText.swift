@@ -72,7 +72,7 @@ public enum ZipText {
             parts.append(tree.encryptedFiles == tree.files ? "Encrypted" : "Partly encrypted")
         }
         if tree.hidden > 0 {
-            parts.append("\(counted(tree.hidden, "macOS helper file")) not shown")
+            parts.append("\(counted(tree.hidden, "macOS hidden metadata file")) not shown")
         }
         if directory.isDamaged {
             parts.append("The list is damaged and ends early")

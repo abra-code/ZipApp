@@ -75,7 +75,7 @@ public struct ZipTree {
         var known: [Place: ZipNode] = [:]
         for entry in entries {
             let path = Self.path(entry)
-            if Self.isHelper(path) {
+            if Self.isMetadata(path) {
                 hidden += 1
                 continue
             }
@@ -140,7 +140,7 @@ public struct ZipTree {
     }
 
     /// What macOS puts into an archive for its own use.
-    private static func isHelper(_ path: [String]) -> Bool {
+    private static func isMetadata(_ path: [String]) -> Bool {
         path.first == "__MACOSX" || path.last == ".DS_Store"
     }
 
