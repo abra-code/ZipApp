@@ -39,7 +39,8 @@ if [ "$status" -ne 0 ]; then
     printf 'install: cannot make the folders in %s\n' "$data" >&2
     exit 1
 fi
-/bin/cp "$here/zip-directory.js" "$here/zip-tree.js" "$here/zip-file.js" "$here/zip-list.js" "$modules/"
+/bin/cp "$here/zip-directory.js" "$here/zip-tree.js" "$here/zip-file.js" "$here/zip-list.js" "$here/zip-app.js" \
+    "$here/zip-request.js" "$modules/"
 modules_status=$?
 /bin/cp "$here/sushi-gtk3/zip-preview.js" "$old_viewer"
 old_viewer_status=$?

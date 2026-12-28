@@ -7,6 +7,7 @@ import GLib from 'gi://GLib';
 import {ZipError} from './zip-directory.js';
 import {dateText, message, summary} from './zip-tree.js';
 
+export {findZip} from './zip-app.js';
 export {readArchive} from './zip-file.js';
 
 /// The most rows of one folder. A row at the end tells how many more there are.

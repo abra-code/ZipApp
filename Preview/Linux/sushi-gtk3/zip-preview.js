@@ -64,6 +64,9 @@ var Klass = GObject.registerClass({
         // Not when Sushi starts: it loads all viewers then, whatever it is to show.
         this._list = await import(`${MODULES}/zip-list.js`);
         const archive = await this._list.readArchive(file, this._cancellable);
+        // What Zip can do. With it a click on a row selects it. Without, there is nothing to select it for, and a click opens a
+        // folder.
+        this._zip = await this._list.findZip(file, this._cancellable);
         this._root = archive.tree.root;
         this._column = 'name';
         this._isAscending = true;
@@ -75,10 +78,7 @@ var Klass = GObject.registerClass({
         scroll.add(this._view);
         this.add(scroll);
         this.add(new Gtk.Separator());
-        this.add(new Gtk.Label({
-            label: this._list.summaryOf(archive), wrap: true, justify: Gtk.Justification.CENTER,
-            margin_top: 8, margin_bottom: 8, margin_start: 12, margin_end: 12,
-        }));
+        this.add(this._makeFooter(this._list.summaryOf(archive)));
         this.show_all();
         this.isReady();
     }
@@ -91,10 +91,29 @@ var Klass = GObject.registerClass({
         ]);
         // It does not take the focus: Sushi has the keys, and the arrows go to the next file.
         this._view = new Gtk.TreeView({
-            model: this._store, can_focus: false, enable_search: false, activate_on_single_click: true,
+            model: this._store, can_focus: false, enable_search: false, activate_on_single_click: this._zip === null,
             tooltip_column: TOOLTIP,
         });
-        this._view.get_selection().set_mode(Gtk.SelectionMode.NONE);
+        const selection = this._view.get_selection();
+        selection.set_mode(this._zip === null ? Gtk.SelectionMode.NONE : Gtk.SelectionMode.SINGLE);
+        if (this._zip !== null) {
+            // An item without a path is suspicious, or no item at all.
+            selection.set_select_function((_selection, model, path) => {
+                const [, iter] = model.get_iter(path);
+                return (this._nodeAt(iter)?.path ?? null) !== null;
+            });
+            selection.connect('changed', () => this._selectionChanged());
+            // GTK selects a folder that closes over the selected row, which would then be extracted in its place.
+            let before = null;
+            this._view.connect('test-collapse-row', () => {
+                before = this._selected();
+                return false;
+            });
+            this._view.connect('row-collapsed', () => {
+                if (this._selected() !== before)
+                    selection.unselect_all();
+            });
+        }
         this._list.COLUMNS.forEach((column, index) => this._view.append_column(this._makeColumn(column, TEXTS + index)));
         this._view.connect('row-expanded', (view, iter) => {
             const folder = this._nodeAt(iter);
@@ -112,6 +131,60 @@ var Klass = GObject.registerClass({
             if (!view.collapse_row(path))
                 view.expand_row(path, false);
         });
+    }
+
+    /// The totals, and the buttons when there is Zip.
+    _makeFooter(text) {
+        const footer = new Gtk.Box({spacing: 8, margin_top: 8, margin_bottom: 8, margin_start: 12, margin_end: 12});
+        const label = new Gtk.Label({label: text, wrap: true, hexpand: true});
+        footer.add(label);
+        if (this._zip === null) {
+            label.justify = Gtk.Justification.CENTER;
+            return footer;
+        }
+        label.xalign = 0;
+        const add = (title, action) => {
+            // Without the focus, as the list.
+            const button = new Gtk.Button({label: title, can_focus: false, valign: Gtk.Align.CENTER});
+            button.connect('clicked', action);
+            footer.add(button);
+            return button;
+        };
+        if (!this._zip.isUsual) {
+            add('Open with Zip', () => {
+                // As Sushi does after its own button for the usual app.
+                if (this._ask(context => this._zip.open(context)))
+                    this.get_toplevel().destroy();
+            });
+        }
+        this._extractButton = add('Extract...', () => this._ask(context => this._zip.extract(this._selected(), context)));
+        this._extractButton.tooltip_text = 'Extract the selected file or folder';
+        this._selectionChanged();
+        return footer;
+    }
+
+    _ask(request) {
+        try {
+            const context = this.get_display().get_app_launch_context();
+            context.set_timestamp(Gtk.get_current_event_time());
+            context.set_screen(this.get_screen());
+            return request(context);
+        } catch (error) {
+            logError(error, 'zip-preview');
+            this.error_bell();
+            return false;
+        }
+    }
+
+    _selected() {
+        const [isSelected, , iter] = this._view.get_selection().get_selected();
+        return isSelected ? this._nodeAt(iter) : null;
+    }
+
+    _selectionChanged() {
+        // The list is filled before there is a button.
+        if (this._extractButton)
+            this._extractButton.sensitive = this._selected() !== null;
     }
 
     _makeColumn({id, title, isNumber}, textColumn) {
@@ -156,12 +229,14 @@ var Klass = GObject.registerClass({
         }
         // The rows that go away close their folders.
         const open = new Set(this._open);
+        this._toSelect = this._nodes ? this._selected() : null;
         this._store.clear();
         // The first place is that of the rows that are no file and no folder.
         this._nodes = [null];
         this._open = open;
         this._append(this._root, null);
         this._expandOpen(null);
+        this._toSelect = null;
     }
 
     _nodeAt(iter) {
@@ -172,7 +247,10 @@ var Klass = GObject.registerClass({
     _expandOpen(parent) {
         let [isValid, iter] = this._store.iter_children(parent);
         while (isValid) {
-            if (this._open.has(this._nodeAt(iter)))
+            const node = this._nodeAt(iter);
+            if (node !== null && node === this._toSelect)
+                this._view.get_selection().select_iter(iter);
+            if (this._open.has(node))
                 this._view.expand_row(this._store.get_path(iter), false);
             isValid = this._store.iter_next(iter);
         }

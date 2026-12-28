@@ -44,7 +44,7 @@ export async function readArchive(file, cancellable) {
 }
 
 /// Awaits one of Gio's calls: `start` gets the callback, and `finish` makes the result from what that is given.
-function finished(start, finish) {
+export function finished(start, finish) {
     return new Promise((resolve, reject) => {
         start((source, result) => {
             try {

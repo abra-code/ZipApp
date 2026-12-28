@@ -41,7 +41,7 @@ status=$?
 if [ "$status" -ne 0 ]; then
     fail "cannot make $stage"
 fi
-for file in install.sh zip-directory.js zip-tree.js zip-file.js zip-list.js sushi-gtk3/zip-preview.js sushi-gtk4/zip-preview.js; do
+for file in install.sh zip-directory.js zip-tree.js zip-file.js zip-list.js zip-app.js zip-request.js sushi-gtk3/zip-preview.js sushi-gtk4/zip-preview.js; do
     /bin/cp "$here/$file" "$stage/$file"
     status=$?
     if [ "$status" -ne 0 ]; then

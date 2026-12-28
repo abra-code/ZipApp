@@ -1,6 +1,7 @@
 Zip preview @VERSION@ for GNOME Files
 
-Press Space on a zip archive in Files and see what is in it. Nothing is unpacked.
+Press Space on a zip archive in Files and see what is in it. With Zip 1.1.0 or later installed, you can also select a file or
+folder there and extract only that one.
 
 Install it for yourself, without root:   ./install.sh
 Take it out again:                       ./install.sh --remove

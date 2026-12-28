@@ -1,9 +1,9 @@
 # Preview of zip archives in Finder and GNOME Files
 
-Press Space on a `.zip` and see what is in it: folders that open with a click, sizes and dates, and the totals. Nothing is unpacked, unless you select a file or folder on macOS and click Extract...
+Press Space on a `.zip` and see what is in it: folders that open with a click, sizes and dates, and the totals. Nothing is unpacked, unless you select a file or folder and click Extract...
 
 - On macOS 14.6 and later the preview is a Quick Look extension inside Zip.app.
-- On Linux it is a viewer for Sushi, the program that shows the previews of GNOME Files. It works without Zip.
+- On Linux it is a viewer for Sushi, the program that shows the previews of GNOME Files. It works without Zip, and has buttons when Zip is installed.
 
 ## Using it on macOS
 
@@ -13,7 +13,7 @@ Press Space on a `.zip` and see what is in it: folders that open with a click, s
 If macOS shows only an icon, the extension is off: turn it on in System Settings > General > Login Items & Extensions > Quick Look. macOS has no order for two extensions of the same type. When another archive app has a preview too, turn off the one that you do not want there.
 
 - A click on the triangle of a folder opens or closes it. A click on a header sorts.
-- In Finder, a click on a row selects it, and Extract... below the list extracts that file or folder: Zip opens and asks where to put it. An item whose name leads out of the archive's folder cannot be selected. Zip says so when it does not find exactly one item of that name, which can happen with names in an old character set.
+- In Finder, a click on a row selects it, and Extract... below the list extracts that file or folder: Zip opens and asks where to put it. An item whose name leads out of the archive's folder cannot be selected, nor one whose path the archive spells in an unusual way (`a//b`). Zip says so when it does not find exactly one item of that name, which can happen with names in an old character set.
 - Open with Zip opens the archive. It is there when another app opens zip archives by default; else Quick Look has such a button at the top. The one at the top is always for the default app, and a preview cannot change it.
 - In other apps, such as in an Open panel, there are no buttons, and a click on a folder's name opens it too.
 - The arrow keys and Space belong to Finder, so there is no browsing by keyboard. A double click opens the archive in its app.
@@ -26,11 +26,13 @@ If macOS shows only an icon, the extension is off: turn it on in System Settings
 2. Unpack `zip-preview-<version>-linux.tar.gz` and run `./install.sh` in it, or `Linux/install.sh` here. It needs no root, and `--remove` takes the preview out again.
 3. Select a zip archive in Files and press Space.
 
-- A click on a folder opens or closes it. A click on a header sorts. The pointer over a name shows all of it.
-- The keys belong to Sushi: the arrows go to the next file, and in Sushi 51 and later Delete moves the archive to the trash. So the list never takes them.
+- A click on the triangle of a folder opens or closes it, and so does a double click on its row. A click on a header sorts. The pointer over a name shows all of it.
+- With Zip 1.1.0 or later on the desktop's app list, a click on a row selects it, and Extract... below the list extracts that file or folder: Zip opens and asks where to put it. The same items as on macOS cannot be selected.
+- Open with Zip opens the archive. It is there when another app opens zip archives by default; the button at the top is for the default app.
+- Without Zip, or for an archive that has no path of its own on this system, there are no buttons, and one click on a folder's row opens it.
+- The keys belong to Sushi: the arrows go to the next file, and in Sushi 51 and later Delete moves the archive to the trash. Delete does nothing while a file or folder in the list is selected, as it would not mean that one.
 - The first 2,000 rows of a folder show, and how many more there are.
 - Other files that are zip archives show too, such as `.jar`, `.apk` and `.epub`, unless Sushi has a viewer for them, as it does for office documents.
-- There is no Extract... button. The button at the top opens the archive in its default app.
 
 ## What it shows
 
@@ -56,6 +58,6 @@ cd Apple && swift test
 - `Apple/Opener`: a service in the extension that opens Zip.app, since Quick Look's sandbox lets the extension itself open nothing. It is sandboxed too, and can send one command only, `Zip.from.preview`, to the Zip.app it is in.
 - `Linux`: the viewer. `Linux/package.sh` makes its package, on Linux.
   - `zip-directory.js` and `zip-tree.js`: the same reader, names, folders and texts as in `Apple/Sources/ZipDirectory`, in JavaScript, which is what Sushi loads. `zip-file.js` reads the file with GNOME's libraries.
-  - `sushi-gtk3`: the viewer for Sushi up to 50. `sushi-gtk4`: the one for Sushi 51 and later. `zip-list.js` is what both share.
+  - `sushi-gtk3`: the viewer for Sushi up to 50. `sushi-gtk4`: the one for Sushi 51 and later. `zip-list.js` is what both share. `zip-app.js` finds and starts Zip, and `zip-request.js` writes what it is asked, the same as `ZipRequest.swift`.
   - `tests`: run `TZ=UTC node --test` and, on Linux, `TZ=UTC gjs -m tests/gjs-check.js` in `Linux`.
 - `Fixtures`: small archives and the listing that both readers must give. `make_fixtures.py` makes both.

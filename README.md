@@ -19,7 +19,7 @@ On Linux the item is in the file manager's context menu, when the Command Engine
 
 ### Previews in Finder and GNOME Files
 
-Space on a zip archive shows its files and folders, without opening Zip. On macOS this is a part of Zip.app, and you can select a file or folder there and click Extract... to get only that one. For GNOME Files it is a small package of its own, `zip-preview-<version>-linux.tar.gz`, that works without Zip. See [`Preview/README.md`](Preview/README.md).
+Space on a zip archive shows its files and folders, without opening Zip. You can select a file or folder there and click Extract... to get only that one. On macOS this is a part of Zip.app. For GNOME Files it is a small package of its own, `zip-preview-<version>-linux.tar.gz`, that also works without Zip, but then only shows what is in the archive. See [`Preview/README.md`](Preview/README.md).
 
 ### Linux
 
