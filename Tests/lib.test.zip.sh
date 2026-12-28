@@ -50,14 +50,8 @@ doc_dir() {
 
 tsv_path() { printf '%s/entries.tsv' "$(doc_dir)"; }
 preview_dir() { printf '%s/preview' "$(doc_dir)"; }
-# The file in the preview pane: on Linux the pane may show its text instead
-previewed_file() {
-    if [ "$IS_LINUX" = "yes" ]; then
-        /usr/bin/find "$(preview_dir)" -type f
-    else
-        ui_value "$ID_PREVIEW"
-    fi
-}
+# The file in the preview pane.
+previewed_file() { ui_value "$ID_PREVIEW"; }
 
 # --- Per-document state, which lives entirely in the pasteboard ----------------
 #

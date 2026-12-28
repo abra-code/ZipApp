@@ -80,10 +80,7 @@ ID_PREVIEW = 70
 # than the status row's bar because this is a content pane, not a strip: the
 # right shape here is something centered in the space being filled.
 ID_PREVIEW_BUSY = 71
-# Linux has no QuickLook: Zip.json has these three in its place there, one of
-# them shown at a time.
-ID_PREVIEW_IMAGE = 72
-ID_PREVIEW_TEXT = 73
+# Linux only: why the pane shows no file.
 ID_PREVIEW_NONE = 74
 ID_STATUS = 80
 # The status row's two progress indicators. The test suite imports these by
@@ -203,11 +200,6 @@ def cur_prefix():
 # --- UI helpers -----------------------------------------------------------
 def set_value(view_id, value):
     subprocess.run([DIALOG_TOOL, WINDOW_UUID, str(view_id), str(value)], capture_output=True)
-
-
-def set_property(view_id, name, value):
-    subprocess.run([DIALOG_TOOL, WINDOW_UUID, str(view_id), "omc_set_property", name, value],
-                   capture_output=True)
 
 
 def enable_view(view_id, enabled=True):
@@ -797,7 +789,7 @@ def _preview_filename(entry):
     # A name that folded away to nothing, or to dots, is not a filename.
     safe = safe[:200] if safe.strip(". ") else "preview"
     if IS_LINUX and len(safe.encode("utf-8")) > 200:
-        # A name is at most 255 bytes there, and show_preview may add to it
+        # A name is at most 255 bytes there, and _linux_preview may add to it
         stem, ext = os.path.splitext(safe)
         ext = ext if len(ext.encode("utf-8")) <= 20 else ""
         room = 200 - len(ext.encode("utf-8"))
@@ -836,7 +828,7 @@ def extract_for_preview(entry, pw):
         os.makedirs(pdir, exist_ok=True)
         if IS_LINUX:
             # A folder of this handler's own. Handlers run at the same time (a
-            # double-click starts two), and the file that show_preview checked
+            # double-click starts two), and the file that _linux_preview checked
             # must not become another one of the same name.
             pdir = tempfile.mkdtemp(dir=pdir)
     except OSError as e:
@@ -863,17 +855,32 @@ def extract_for_preview(entry, pw):
 
 
 # --- The preview pane -----------------------------------------------------
-# macOS: one QuickLook element, given the file's path. Linux: an image or the
-# text, by what the file is. An image is decoded inside the applet there, where
-# QuickLook uses a process of its own, so its size is checked first: a small
-# file can hold a picture that needs gigabytes.
+# One QuickLook element, given the file's path. On macOS the system draws it in a
+# process of its own. On Linux ActionUI does, inside the applet and by the file's
+# name, so the file is checked first, and what it is decides its name:
+# - A small file can hold a picture that needs gigabytes, so its size is read.
+# - A web page or an SVG drawing is shown as its source: as a page, its scripts
+#   would run as soon as its row is selected, and they can reach the network.
+# - Text is shown in any encoding, and only the start of a long one.
 PREVIEW_IMAGE_EXTENSIONS = {
     "image/png": ("png",), "image/jpeg": ("jpg", "jpeg"), "image/gif": ("gif",),
     "image/bmp": ("bmp",), "image/x-ms-bmp": ("bmp",), "image/tiff": ("tif", "tiff")}
 PREVIEW_IMAGE_PIXELS = 64 * 1000 * 1000
 PREVIEW_TEXT_BYTES = 64 * 1024
-# The most of an entry that is extracted on Linux, where /tmp is often in memory
-# and only images and the start of a text are shown.
+# Markdown and tables, which QuickLook shows formatted
+PREVIEW_FORMATTED_NAMES = (".md", ".markdown", ".mdown", ".mkd", ".mkdn", ".mdwn",
+                           ".csv", ".tsv", ".tab")
+PREVIEW_FORMATTED_BYTES = 1024 * 1024
+# Shown as text or not at all: pages, and what is no image of the types above
+# though its name says so
+PREVIEW_TEXT_ONLY_NAMES = (".html", ".htm", ".xhtml", ".svg", ".png", ".jpg", ".jpeg",
+                           ".gif", ".bmp", ".tif", ".tiff")
+# The other images that QuickLook decodes. GTK goes by the content, so one of
+# these can be a TIFF that file(1) calls something else, or that it did not see
+# as it is not installed. The limit above is not checked then.
+PREVIEW_OTHER_IMAGE_NAMES = (".webp", ".ico", ".heic", ".heif")
+TIFF_MARKS = (b"II*\0", b"MM\0*")
+# The most of an entry that is extracted on Linux, where /tmp is often in memory.
 PREVIEW_FILE_BYTES = 256 * 1024 * 1024
 
 
@@ -901,7 +908,7 @@ def _tiff_pixels(path):
     try:
         with open(path, "rb") as f:
             head = f.read(8)
-            order = {b"II*\0": "<", b"MM\0*": ">"}.get(head[:4])
+            order = dict(zip(TIFF_MARKS, "<>")).get(head[:4])
             if not order:
                 return None
             f.seek(struct.unpack(order + "I", head[4:])[0])
@@ -921,12 +928,13 @@ def _tiff_pixels(path):
     return max(sizes[256]) * max(sizes[257])
 
 
-def _preview_text(data, mime):
-    """<data>, the start of a file, as text to show, or None if it is not text."""
-    whole = len(data) < PREVIEW_TEXT_BYTES
+def _preview_text(data, mime, limit=PREVIEW_TEXT_BYTES):
+    """<data>, the first <limit> bytes of a file, as text to show, or None if it
+    is not text."""
+    whole = len(data) < limit
     if data.startswith((b"\xff\xfe", b"\xfe\xff")):
         text = data.decode("utf-16", "replace")
-    elif mime == "application/pdf":
+    elif mime == "application/pdf" or data.startswith(b"%PDF-"):
         return None
     else:
         try:
@@ -943,36 +951,38 @@ def _preview_text(data, mime):
     return text if whole else text + "\n..."
 
 
-def _show_linux_preview(image="", text="", none=""):
-    set_property(ID_PREVIEW_IMAGE, "filePath", image)
-    subprocess.run([DIALOG_TOOL, WINDOW_UUID, str(ID_PREVIEW_TEXT), "omc_set_value_from_stdin"],
-                   input=text.encode("utf-8", "replace"), capture_output=True)
-    set_value(ID_PREVIEW_NONE, none)
-    show_view(ID_PREVIEW_IMAGE, bool(image))
-    show_view(ID_PREVIEW_TEXT, bool(text))
-    show_view(ID_PREVIEW_NONE, bool(none))
+def _show_file(path="", why_none=""):
+    """The file in the preview pane, or on Linux why it shows none."""
+    set_value(ID_PREVIEW, path)
+    if IS_LINUX:
+        set_value(ID_PREVIEW_NONE, why_none)
 
 
 def clear_preview():
-    if IS_LINUX:
-        _show_linux_preview()
-    else:
-        set_value(ID_PREVIEW, "")
+    _show_file()
 
 
 def show_preview(path, mime):
     """Show the file at <path>, in the preview folder, whose type is <mime>."""
     if not IS_LINUX:
-        set_value(ID_PREVIEW, path)
+        _show_file(path)
         return
     try:
-        _show_linux_file(path, mime)
+        _show_file(*_linux_preview(path, mime))
     except OSError as e:
         # The handler of a newer selection removed the file, and shows its own
         log("preview: %s" % e)
 
 
-def _show_linux_file(path, mime):
+def _linux_preview(path, mime):
+    """(the file for the preview pane, why there is none), one of them empty.
+
+    The file is made ready first, and can get another name."""
+    size = os.path.getsize(path)
+    if not size:
+        return "", "Empty file"
+    cut = size >= PREVIEW_FILE_BYTES
+    name = path.lower()
     if mime in PREVIEW_IMAGE_EXTENSIONS:
         if mime == "image/tiff":
             pixels = _tiff_pixels(path)
@@ -980,25 +990,44 @@ def _show_linux_file(path, mime):
             # Of the whole file: a photo's size can be behind a long header
             described = subprocess.run([FILE_TOOL, "--brief", path], capture_output=True)
             pixels = _image_pixels(described.stdout.decode("utf-8", "replace").strip())
-        cut = os.path.getsize(path) >= PREVIEW_FILE_BYTES
         if cut or pixels is None or pixels > PREVIEW_IMAGE_PIXELS:
-            _show_linux_preview(none="This image is too large to preview."
-                                if cut or pixels else "No preview")
-            return
-        # The Image element goes by the file name's extension
+            return "", "This image is too large to preview." if cut or pixels else "No preview"
         extensions = PREVIEW_IMAGE_EXTENSIONS[mime]
-        if os.path.splitext(path)[1][1:].lower() not in extensions:
-            os.rename(path, path + "." + extensions[0])
-            path += "." + extensions[0]
-        _show_linux_preview(image=path)
-        return
+        if os.path.splitext(name)[1][1:] not in extensions:
+            path = _renamed(path, "." + extensions[0])
+        return _read_only(path), ""
+    # Markdown and tables are shown whole or as plain text
+    formatted = name.endswith(PREVIEW_FORMATTED_NAMES) and size < PREVIEW_FORMATTED_BYTES
+    limit = PREVIEW_FORMATTED_BYTES if formatted else PREVIEW_TEXT_BYTES
     with open(path, "rb") as f:
-        data = f.read(PREVIEW_TEXT_BYTES)
-    text = _preview_text(data, mime)
-    if text:
-        _show_linux_preview(text=text)
-    else:
-        _show_linux_preview(none="Empty file" if not data else "No preview")
+        data = f.read(limit)
+    text = _preview_text(data, mime, limit)
+    if text is not None:
+        shown = text.encode("utf-8", "replace")
+        if shown != data:
+            with open(path, "wb") as f:
+                f.write(shown)
+        return _read_only(path if formatted else _renamed(path, ".txt")), ""
+    if cut:
+        return "", "This file is too large to preview."
+    if name.endswith(PREVIEW_TEXT_ONLY_NAMES):
+        return "", "No preview"
+    if name.endswith(PREVIEW_OTHER_IMAGE_NAMES) and data.startswith(TIFF_MARKS):
+        return "", "No preview"
+    return _read_only(path), ""
+
+
+def _renamed(path, extension):
+    """The file, with <extension> added to its name: QuickLook goes by it."""
+    os.rename(path, path + extension)
+    return path + extension
+
+
+def _read_only(path):
+    """The file, so that an app that QuickLook's Open button starts does not
+    take changes: they would be lost with the file at the next selection."""
+    os.chmod(path, 0o400)
+    return path
 
 
 def describe_and_preview(fullpath, isdir, enc):

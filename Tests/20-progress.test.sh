@@ -179,22 +179,16 @@ check_status "the handler succeeded"       0
 # previous selection for the whole two seconds, beside the new row's name and
 # size in the inspector. The write carries no argument, which is what the
 # trailing-space match below is.
-if [ "$IS_LINUX" = "yes" ]; then
-    # Shown and hidden by kind there: hidden once by the clear, then shown
-    check "the pane was cleared first"     "1" "$(ui_calls "\b$ID_PREVIEW_TEXT.omc_hide")"
-else
-    check "the pane was cleared first"     "1" "$(ui_calls "\b$ID_PREVIEW. *$")"
-fi
+check "the pane was cleared first"         "1" "$(ui_calls "\b$ID_PREVIEW. *$")"
 check "the busy indicator was raised"      "1" "$(ui_calls "\b$ID_PREVIEW_BUSY.omc_show")"
 check "and lowered again afterwards"       "0" "$(ui_visible $ID_PREVIEW_BUSY)"
-if [ "$IS_LINUX" = "yes" ]; then
-    check "the text is shown"              "top level" "$(ui_value $ID_PREVIEW_TEXT)"
-    check "in the text view"               "1" "$(ui_visible $ID_PREVIEW_TEXT)"
-fi
 previewed="$(previewed_file)"
 check "no other user can read it"          "drwx------" "$(/bin/ls -ld "$(doc_dir)" | /usr/bin/cut -c1-10)"
 # The extension has to survive: it is what QuickLook picks a renderer by.
-check "the preview kept the extension"     "top.txt" "$(/usr/bin/basename "$previewed")"
+# Linux gives every plain text ".txt", as QuickLook goes by the name there.
+kept="top.txt"
+[ "$IS_LINUX" = "yes" ] && kept="top.txt.txt"
+check "the preview kept the extension"     "$kept" "$(/usr/bin/basename "$previewed")"
 check "it holds the entry's own bytes"     "top level" "$(/bin/cat "$previewed")"
 check "and sits inside the document dir"   "yes" "$(path_is_inside "$(preview_dir)" "$previewed")"
 # The name is ours, built from the basename alone, so no part of an archive path
@@ -240,6 +234,35 @@ check "not one that file(1) misreads"   ""          "$(tiff_pixels 16 25000 2500
 
 section "a file of another name, or that goes away, does not end the handler"
 check "a gone file"                     "None"     "$(zip_eval 'str([show_preview.__globals__.update(IS_LINUX=True), show_preview("/nonexistent/x", "text/plain")][1])')"
+
+section "the file that the Linux preview gets"
+# <name> <type> <content, a Python bytes literal>: the name it is shown by and its
+# mode, or why it is not shown. The file is the applet's own copy of the item.
+ready() {
+    zip_eval '(lambda p: [open(p, "wb").write(eval(ARGV[2])), (lambda r: " ".join([os.path.basename(r[0]), oct(os.stat(r[0]).st_mode)[-3:], repr(open(r[0], "rb").read()[:40])]) if r[0] else r[1])(_linux_preview(p, ARGV[1]))][1])(os.path.join(tempfile.mkdtemp(), ARGV[0]))' "$1" "$2" "$3"
+}
+check "text"                            "a.c.txt 400 b'int x;'"       "$(ready a.c text/x-c "b'int x;'")"
+check "text without an extension"       "README.txt 400 b'hello'"     "$(ready README text/plain "b'hello'")"
+check "Markdown stays Markdown"         "a.md 400 b'# T'"             "$(ready a.md text/plain "b'# T'")"
+check "a table in an older encoding"    "a.CSV 400 b'a,caf\xc3\xa9'" "$(ready a.CSV text/csv "b'a,caf\xe9'")"
+check "a long one is plain text"        "a.csv.txt 400"               "$(ready a.csv text/csv "b'a,b\n' * PREVIEW_FORMATTED_BYTES" | /usr/bin/cut -d' ' -f1,2)"
+check "a page is its source"            "a.html.txt 400 b'<script>'"  "$(ready a.html text/html "b'<script>'")"
+check "whatever its type and name"      "A.XHTML.txt 400 b'<script>'" "$(ready A.XHTML application/x-any "b'<script>'")"
+check "or not shown at all"             "No preview"                  "$(ready a.htm application/octet-stream "b'<script>\0'")"
+check "nor with no name before it"      "No preview"                  "$(ready .html application/octet-stream "b'<script>\0'")"
+check "a drawing is its source"         "a.svg.txt 400 b'<svg/>'"     "$(ready a.svg image/svg+xml "b'<svg/>'")"
+check "an image only by its content"    "No preview"                  "$(ready a.tif application/octet-stream "b'\0'")"
+check "text that calls itself one"      "a.png.txt 400 b'hi'"         "$(ready a.png text/plain "b'hi'")"
+check "a PDF"                           "a.pdf 400 b'%PDF-1.4'"       "$(ready a.pdf application/pdf "b'%PDF-1.4'")"
+check "also when file(1) is missing"    "a.pdf 400 b'%PDF-1.4'"       "$(ready a.pdf "" "b'%PDF-1.4'")"
+check "an image of another type"        "a.webp 400 b'RIFF\x00'"      "$(ready a.webp image/webp "b'RIFF\0'")"
+check "but not a TIFF of that name"     "No preview"                  "$(ready a.webp "" "b'II*\0'")"
+check "whatever file(1) calls it"       "No preview"                  "$(ready a.ico image/x-canon-cr2 "b'MM\0*'")"
+check "a sound"                         "a.mp3 400 b'ID3\x00'"        "$(ready a.mp3 audio/mpeg "b'ID3\0'")"
+check "any other file"                  "a.bin 400 b'\x00\x01'"       "$(ready a.bin application/octet-stream "b'\0\1'")"
+check "an empty file"                   "Empty file"                  "$(ready a.txt inode/x-empty "b''")"
+check "not a part of a large file"      "This file is too large to preview." \
+    "$(zip_eval '[_linux_preview.__globals__.update(PREVIEW_FILE_BYTES=2), open(ARGV[0], "wb").write(b"\0\0"), _linux_preview(ARGV[0], "video/mp4")[1]][2]' "$OMCTEST_WORK/part.mp4")"
 long_name="$(zip_eval '"\u65e5" * 85 + ".jpeg"')"
 check "a long name is within 255 bytes" "True .jpeg" \
     "$(zip_eval '[_preview_filename.__globals__.update(IS_LINUX=True), (lambda n: "%s %s" % (190 < len(n.encode()) <= 200, n[-5:]))(_preview_filename(ARGV[0]))][1]' "$long_name")"
@@ -258,16 +281,16 @@ if [ "$IS_LINUX" = "yes" ]; then
     omc_run Zip.main
     select_entry() { ui_reset; feed_row_to Zip.selection.changed "$1" "1 KB" "" "$1" "0" "0"; }
     select_entry small.tif
-    check "an image is shown"           "1 small.tif" "$(ui_visible $ID_PREVIEW_IMAGE) $(/usr/bin/basename "$(previewed_file)")"
+    check "an image is shown"           "small.tif" "$(/usr/bin/basename "$(previewed_file)")"
     select_entry photo.txt
-    check "by what it is, not its name" "1 photo.txt.tif" "$(ui_visible $ID_PREVIEW_IMAGE) $(/usr/bin/basename "$(previewed_file)")"
+    check "by what it is, not its name" "photo.txt.tif" "$(/usr/bin/basename "$(previewed_file)")"
     select_entry huge.tif
-    check "not a huge one"              "0 This image is too large to preview." "$(ui_visible $ID_PREVIEW_IMAGE) $(ui_value $ID_PREVIEW_NONE)"
+    check "not a huge one"              " This image is too large to preview." "$(previewed_file) $(ui_value $ID_PREVIEW_NONE)"
     select_entry forged.tif
-    check "nor one of an unsure size"   "0 No preview" "$(ui_visible $ID_PREVIEW_IMAGE) $(ui_value $ID_PREVIEW_NONE)"
+    check "nor one of an unsure size"   " No preview" "$(previewed_file) $(ui_value $ID_PREVIEW_NONE)"
     ui_reset
     zip_eval 'describe_and_preview("small.tif", "0", "0")' > /dev/null
-    check "nor a row no longer selected" "0" "$(ui_calls "\b$ID_PREVIEW_IMAGE.omc_show")"
+    check "nor a row no longer selected" "" "$(previewed_file)"
 fi
 
 section "a working folder that another user made is refused"

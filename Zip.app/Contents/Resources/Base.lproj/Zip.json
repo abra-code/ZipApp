@@ -269,36 +269,15 @@
                     "properties": { "frame": { "maxWidth": "infinity", "maxHeight": "infinity" } },
                     "children": [
                       {
-                        "type:linux": "Image",
-                        "id": 72,
-                        "properties": {
-                          "resizable": true,
-                          "contentMode": "fit",
-                          "hidden": true,
-                          "frame": { "maxWidth": "infinity", "maxHeight": "infinity" }
-                        }
-                      },
-                      {
-                        "type:linux": "TextEditor",
-                        "id": 73,
-                        "properties": {
-                          "readOnly": true,
-                          "hidden": true,
-                          "font": { "size": 12, "design": "monospaced" },
-                          "frame": { "minHeight": 160, "maxWidth": "infinity", "maxHeight": "infinity" }
-                        }
-                      },
-                      {
                         "type:linux": "Text",
                         "id": 74,
                         "properties": {
                           "text": "",
-                          "hidden": true,
                           "foregroundStyle": "secondary"
                         }
                       },
                       {
-                        "type:apple": "QuickLook",
+                        "type": "QuickLook",
                         "id": 70,
                         "properties": {
                           "previewStyle": "compact",

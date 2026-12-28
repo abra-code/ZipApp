@@ -67,6 +67,21 @@
 			<string>Opens and creates archives</string>
 		</dict>
 		<dict>
+			<key>library</key>
+			<string>libwebkitgtk-6.0.so.4</string>
+			<key>optional</key>
+			<true/>
+			<key>packages</key>
+			<dict>
+				<key>debian</key>
+				<string>libwebkitgtk-6.0-4</string>
+				<key>fedora</key>
+				<string>webkitgtk6.0</string>
+			</dict>
+			<key>reason</key>
+			<string>Shows previews of PDF files</string>
+		</dict>
+		<dict>
 			<key>optional</key>
 			<true/>
 			<key>packages</key>
