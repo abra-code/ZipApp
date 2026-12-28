@@ -25,7 +25,7 @@ Space on a zip archive shows its files and folders, without opening Zip. You can
 
 The same bundle source builds on Linux: run `./update_zip.sh`, which builds the `archive` helper and copies the preview for GNOME Files into the bundle, then build Zip.app with AppletBuilder for Linux, which also lists the libraries the helper needs for the applet's installer. An applet built on one system does not run on the other: copy the folder and build it there.
 
-- **Packages:** the helper needs libarchive (`libarchive13t64` on Debian and Ubuntu, `libarchive` on Fedora), which most desktops have. `file` is optional: it names the kind of the selected entry, and previewing images depends on it. Zip.app declares both in its Info.plist, so `Zip.app/Contents/Linux/install-applet.sh --install-packages` installs what is missing. Zip requires Command Workshop 6.1, the first version that reads this list.
+- **Packages:** the helper needs libarchive (`libarchive13t64` on Debian and Ubuntu, `libarchive` on Fedora), which most desktops have. `file` is optional: it names the kind of the selected entry, and previewing images depends on it. Sushi is optional too, and only for GNOME, where it shows [the previews in Files](#previews-in-finder-and-gnome-files). Zip.app declares all three in its Info.plist, so `Zip.app/Contents/Linux/install-applet.sh --install-packages` installs what is missing. Zip requires Command Workshop 6.1, the first version that reads this list.
 - **Preview** of a file in Zip's window: there is no QuickLook. Images (PNG, JPEG, GIF, BMP, TIFF) and the first 64 KB of text files are shown in the window; other files, and images of more than 64 megapixels, have no preview.
 - **Building the helper** needs a C++ compiler (`g++`, or `gcc-c++` on Fedora).
 

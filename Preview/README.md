@@ -22,7 +22,7 @@ If macOS shows only an icon, the extension is off: turn it on in System Settings
 
 ## Using it on Linux
 
-1. Install Sushi if Space shows nothing in Files: the package is `gnome-sushi` on Debian and Ubuntu, `sushi` on Fedora. The systems are Debian 13, Ubuntu 26.04, Fedora 42 and newer ones.
+1. On GNOME, Zip's installer offers Sushi when it is missing. Install it yourself if Space shows nothing in Files: the package is `gnome-sushi` on Debian and Ubuntu, `sushi` on Fedora. The systems are Debian 13, Ubuntu 26.04, Fedora 42 and newer ones.
 2. Install Zip, or answer Add when it offers to be on the desktop's app list, and open it once.
 3. Select a zip archive in Files and press Space. If a preview was open, close it and wait a quarter of a minute first: Sushi reads its folder only when it starts.
 
