@@ -17,7 +17,8 @@
 # for this machine and nothing is signed.
 #
 # On macOS it also builds the Quick Look preview of zip archives (Preview/Apple) into
-# Zip.app/Contents/PlugIns/ZipPreview.appex, universal too.
+# Zip.app/Contents/PlugIns/ZipPreview.appex, universal too. On Linux it copies the preview
+# for GNOME Files (Preview/Linux), which is scripts, into Zip.app/Contents/PlugIns/ZipPreview.
 #
 # Nothing else needs embedding: archive links the OS copy of libarchive rather
 # than bundling one, so Helpers holds the single binary and no license texts.
@@ -49,7 +50,7 @@ while [ $# -gt 0 ]; do
             echo
             echo "  --debug          embed a debug build (native arch, -O0 -g, unstripped)"
             echo "                   instead of the universal release build"
-            echo "  --skip-build     reuse the already-embedded archive binary and Quick Look preview"
+            echo "  --skip-build     reuse the already-embedded archive binary and preview"
             echo "  --identity=CERT  codesign identity passed to codesign_applet.sh ('-' = ad-hoc, default)"
             echo "  --no-codesign    skip the codesign_applet.sh step"
             exit 0 ;;
@@ -136,6 +137,21 @@ if [ "$SYSTEM" = "Darwin" ]; then
         echo "  ${GREEN}Built${RESET} the Quick Look preview"
     fi
     [ -d "$PREVIEW" ] || fail "No Quick Look preview at $PREVIEW (drop --skip-build)."
+else
+    # The preview for GNOME Files. Zip puts the loaders in it where Files looks for them, when it opens.
+    LINUX_PREVIEW="$APP_BUNDLE/Contents/PlugIns/ZipPreview"
+    if [ "$DO_BUILD" = "yes" ]; then
+        /bin/rm -rf "$LINUX_PREVIEW" || fail "Could not remove the old $LINUX_PREVIEW"
+        /bin/mkdir -p "$LINUX_PREVIEW" || fail "Could not create $LINUX_PREVIEW"
+        /bin/cp -R "$SCRIPT_DIR"/Preview/Linux/zip-*.js "$SCRIPT_DIR/Preview/Linux/sushi-gtk3" \
+            "$SCRIPT_DIR/Preview/Linux/sushi-gtk4" "$SCRIPT_DIR/Preview/Linux/loaders" "$LINUX_PREVIEW/" \
+            || fail "Could not copy the preview for GNOME Files"
+        echo "  ${GREEN}Copied${RESET} the preview for GNOME Files"
+    fi
+    for _file in zip-list.js sushi-gtk3/zip-preview.js sushi-gtk4/zip-preview.js \
+        loaders/viewers/zip-preview.js loaders/plugins-1/zip-preview.js; do
+        [ -f "$LINUX_PREVIEW/$_file" ] || fail "No $_file in $LINUX_PREVIEW (drop --skip-build)."
+    done
 fi
 
 # Sweep Finder droppings out of Helpers before signing.

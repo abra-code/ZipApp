@@ -6,6 +6,7 @@ import {readdirSync, readFileSync} from 'node:fs';
 import {test} from 'node:test';
 
 import {readDirectory, ZipError} from '../zip-directory.js';
+import {requestFor} from '../zip-request.js';
 import {dateText, makeTree, message, summary, visible} from '../zip-tree.js';
 import {decodeCodePage} from './code-pages.js';
 import {expected, listing, sourceOf} from './listing.js';
@@ -194,6 +195,40 @@ test('a way up before a combining mark is suspicious', async () => {
     const directory = await readDirectory(sourceOf(archive(['a/..\\\u0301b', 'c...d'])));
     const {root} = await makeTree(directory.entries);
     assert.ok(root.children[0].children[0].isSuspicious && !root.children[1].isSuspicious);
+});
+
+test('the path of an item is the one in the archive', async () => {
+    const paths = async name => {
+        const directory = await readDirectory(sourceOf(bytesOf(name)), {languages: ['en'], decodeCodePage});
+        const {root} = await makeTree(directory.entries);
+        const below = node => (node.children ?? []).flatMap(child => [child.path, ...below(child)]);
+        assert.equal(root.path, null);
+        return below(root);
+    };
+    assert.deepEqual((await paths('folders')).sort(),
+        ['project', 'project/README.md', 'project/src', 'project/src/main.c', 'project/src/run', 'top.txt']);
+    assert.deepEqual((await paths('backslashes')).sort(), ['dir', 'dir/b.txt', 'dir/sub', 'dir/sub/a.txt']);
+    // Not what leads out of the folder, nor what is in it; and the real name, not the one that shows.
+    const suspicious = await paths('suspicious');
+    assert.deepEqual(suspicious.slice(0, 6), Array(6).fill(null));
+    assert.ok(suspicious.includes('evil\u202egpj.exe'));
+});
+
+test('an item whose path the archive spells otherwise has none', async () => {
+    const names = ['a//b', 'a/b', 'a/c//d/e', 'a/c/f', 'a/c//g', 'h//', '', '(no name)', 'i\u0301/j'];
+    const directory = await readDirectory(sourceOf(archive(names)), {languages: ['en'], decodeCodePage});
+    const {root} = await makeTree(directory.entries);
+    const below = node => (node.children ?? []).flatMap(child => [child.path, ...below(child)]);
+    assert.deepEqual(below(root), ['a', null, 'a/b', 'a/c', null, null, 'a/c/f', null, 'h', null, '(no name)', 'i\u0301', 'i\u0301/j']);
+});
+
+test('a request says which item', () => {
+    const query = address => [...new URL(address).searchParams];
+    assert.ok(requestFor('/z').startsWith('zip://exe?'));
+    assert.deepEqual(query(requestFor('/tmp/a b&c.zip')), [['commandID', 'Zip.from.preview'], ['text', 'archive=%2Ftmp%2Fa%20b%26c.zip']]);
+    // As Tests/50-from-preview.test.sh sends them.
+    assert.equal(query(requestFor('/z', 'a+b/\u00e9=1%')).at(-1)[1], 'archive=%2Fz&file=a%2Bb%2F%C3%A9%3D1%25');
+    assert.equal(query(requestFor('/z', 'docs', true)).at(-1)[1], 'archive=%2Fz&folder=docs');
 });
 
 test('the texts', async () => {

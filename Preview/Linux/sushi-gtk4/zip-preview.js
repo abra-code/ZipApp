@@ -1,11 +1,11 @@
 // Preview/Linux/sushi-gtk4/zip-preview.js
 //
 // The files in a zip archive, in Sushi 51 and later, which draws with GTK 4; ../sushi-gtk3 has the viewer for Sushi up to
-// 50. Sushi loads every module in ~/.local/share/sushi/plugins-1 and takes its Klass for its contentTypes; install.sh puts
-// this one there, and the modules that both use in ~/.local/share/zip-preview. Sushi's plugins/Plugins.md describes what
-// Renderer offers.
+// 50. Sushi loads every module in ~/.local/share/sushi/plugins-1 and takes its Klass for its contentTypes;
+// ../loaders/plugins-1 is the one there, and loads this. Sushi's plugins/Plugins.md describes what Renderer offers.
 
 import Adw from 'gi://Adw';
+import Gdk from 'gi://Gdk';
 import Gio from 'gi://Gio';
 import GObject from 'gi://GObject';
 import Gtk from 'gi://Gtk';
@@ -14,8 +14,8 @@ import Pango from 'gi://Pango';
 import {Renderer} from 'resource://org/gnome/NautilusPreviewer/plugin-api-1.js';
 
 import {
-    COLUMNS, firstOpen, iconOf, marksOf, moreText, readArchive, rowsOf, shownError, summaryOf, textsOf,
-} from '../../zip-preview/zip-list.js';
+    COLUMNS, findZip, firstOpen, iconOf, marksOf, moreText, readArchive, rowsOf, shownError, summaryOf, textsOf,
+} from '../zip-list.js';
 
 // Rows that fit in Sushi's window.
 const FITTING_ROWS = 16;
@@ -128,6 +128,15 @@ function makeColumn({id, title, isNumber}) {
     return column;
 }
 
+/// An item without a path is suspicious, or no item at all.
+function rowFactory() {
+    const factory = new Gtk.SignalListItemFactory();
+    factory.connect('bind', (_factory, row) => {
+        row.selectable = (row.item.item.node?.path ?? null) !== null;
+    });
+    return factory;
+}
+
 function toggleRow(view, position) {
     const row = view.model.get_item(position);
     row.expanded = !row.expanded;
@@ -140,7 +149,16 @@ export const Klass = class ZipPreviewRenderer extends Gtk.Box {
 
     #view = null;
     #root = null;
-    #sorterHandler = 0;
+    /// What Zip can do (findZip). With it a click on a row selects it. Without, there is nothing to select it for, and a click
+    /// opens a folder.
+    #zip = null;
+    #selection = null;
+    #extractButton = null;
+    /// The window and what looks at its keys.
+    #window = null;
+    #keys = null;
+    /// The handlers to disconnect: each is an object and a number.
+    #handlers = [];
 
     constructor(file, _fileInfo, constructProperties = {}) {
         super({orientation: Gtk.Orientation.VERTICAL, ...constructProperties});
@@ -160,28 +178,33 @@ export const Klass = class ZipPreviewRenderer extends Gtk.Box {
 
     // Off the screen. The list goes now: its handlers and this view would keep each other.
     cleanup() {
-        // The sorter changes once more when the columns go.
-        if (this.#sorterHandler)
-            this.#view.sorter.disconnect(this.#sorterHandler);
-        this.#sorterHandler = 0;
+        // First of all, as the sorter and the selection change once more when the list goes.
+        for (const [object, handler] of this.#handlers)
+            object.disconnect(handler);
+        this.#handlers = [];
+        if (this.#keys !== null)
+            this.#window.remove_controller(this.#keys);
+        this.#window = null;
+        this.#keys = null;
         for (let child = this.get_first_child(); child !== null; child = this.get_first_child())
             this.remove(child);
         this.#view = null;
         this.#root = null;
+        this.#zip = null;
+        this.#selection = null;
+        this.#extractButton = null;
     }
 
     async #show(file) {
         try {
             const archive = await readArchive(file, this.cancellable);
+            this.#zip = await findZip(file, this.cancellable);
             this.#root = archive.tree.root;
             this.#makeView();
             this.#fill(new Set(firstOpen(this.#root, FITTING_ROWS)));
             this.append(new Gtk.ScrolledWindow({child: this.#view, vexpand: true}));
             this.append(new Gtk.Separator());
-            this.append(new Gtk.Label({
-                label: summaryOf(archive), wrap: true, justify: Gtk.Justification.CENTER,
-                margin_top: 8, margin_bottom: 8, margin_start: 12, margin_end: 12,
-            }));
+            this.append(this.#makeFooter(summaryOf(archive)));
             this.markReady();
         } catch (error) {
             // Sushi shows it in place of the preview, except that a preview was closed meanwhile.
@@ -190,18 +213,96 @@ export const Klass = class ZipPreviewRenderer extends Gtk.Box {
     }
 
     #makeView() {
-        // It does not take the focus: Sushi has the keys. The arrows go to the next file, and Delete puts the archive into the
-        // trash, which no one should take for the selected row.
-        this.#view = new Gtk.ColumnView({can_focus: false, single_click_activate: true, css_classes: ['data-table']});
+        // It does not take the focus: Sushi has the keys, and the arrows go to the next file.
+        this.#view = new Gtk.ColumnView({
+            can_focus: false, single_click_activate: this.#zip === null, row_factory: rowFactory(), css_classes: ['data-table'],
+        });
         for (const column of COLUMNS)
             this.#view.append_column(makeColumn(column));
         this.#view.sort_by_column(this.#view.columns.get_item(0), Gtk.SortType.ASCENDING);
         this.#view.connect('activate', toggleRow);
-        this.#sorterHandler = this.#view.sorter.connect('changed', () => this.#fill(this.#openFolders()));
+        this.#connect(this.#view.sorter, 'changed', () => this.#fill(this.#openFolders()));
+        if (this.#zip === null) {
+            this.#selection = new Gtk.NoSelection();
+        } else {
+            this.#selection = new Gtk.SingleSelection({autoselect: false, can_unselect: true});
+            this.#connect(this.#selection, 'notify::selected-item', () => this.#selectionChanged());
+        }
+        this.#view.model = this.#selection;
+    }
+
+    #connect(object, signal, handler) {
+        this.#handlers.push([object, object.connect(signal, handler)]);
+    }
+
+    /// The totals, and the buttons when there is Zip.
+    #makeFooter(text) {
+        const footer = new Gtk.Box({spacing: 8, margin_top: 8, margin_bottom: 8, margin_start: 12, margin_end: 12});
+        const label = new Gtk.Label({label: text, wrap: true, hexpand: true});
+        footer.append(label);
+        if (this.#zip === null) {
+            label.justify = Gtk.Justification.CENTER;
+            return footer;
+        }
+        label.xalign = 0;
+        const add = (title, action) => {
+            // Without the focus, as the list.
+            const button = new Gtk.Button({label: title, can_focus: false, valign: Gtk.Align.CENTER});
+            this.#connect(button, 'clicked', action);
+            footer.append(button);
+            return button;
+        };
+        if (!this.#zip.isUsual) {
+            add('Open with Zip', () => {
+                // As Sushi does after its own button for the usual app.
+                if (this.#ask(context => this.#zip.open(context)))
+                    this.root.close();
+            });
+        }
+        this.#extractButton = add('Extract...', () => this.#ask(context => this.#zip.extract(this.#selected, context)));
+        this.#extractButton.tooltip_text = 'Extract the selected file or folder';
+        this.#selectionChanged();
+        return footer;
+    }
+
+    #ask(request) {
+        try {
+            return request(this.get_display().get_app_launch_context());
+        } catch (error) {
+            logError(error, 'zip-preview');
+            this.error_bell();
+            return false;
+        }
+    }
+
+    get #selected() {
+        return this.#selection.selected_item?.item.node ?? null;
+    }
+
+    #selectionChanged() {
+        this.#extractButton.sensitive = this.#selected !== null;
+        if (this.#selected !== null && this.#keys === null)
+            this.#keepDelete();
+    }
+
+    /// Delete puts the whole archive into the trash, which is not what it means to someone who has selected a file in it. So
+    /// it does nothing then.
+    #keepDelete() {
+        const keys = new Gtk.EventControllerKey({propagation_phase: Gtk.PropagationPhase.CAPTURE});
+        this.#connect(keys, 'key-pressed', (_keys, key) => {
+            if (key !== Gdk.KEY_Delete || this.#selected === null)
+                return Gdk.EVENT_PROPAGATE;
+            this.error_bell();
+            return Gdk.EVENT_STOP;
+        });
+        // Sushi's window looks at the keys before any widget in it does, so this has to be there.
+        this.#window = this.root;
+        this.#window.add_controller(keys);
+        this.#keys = keys;
     }
 
     #openFolders() {
-        const rows = this.#view.model.model;
+        const rows = this.#selection.model;
         const open = new Set();
         for (let position = 0; position < rows.get_n_items(); position++) {
             const row = rows.get_item(position);
@@ -217,13 +318,19 @@ export const Klass = class ZipPreviewRenderer extends Gtk.Box {
         const order = {column: column?.id ?? 'name', isAscending: direction === Gtk.SortType.ASCENDING};
         const rows = Gtk.TreeListModel.new(new FolderRows(this.#root, order), false, false, ({node}) =>
             node?.children?.length > 0 ? new FolderRows(node, order) : null);
+        const selected = this.#zip === null ? null : this.#selected;
+        let place = Gtk.INVALID_LIST_POSITION;
         // The rows of a folder come after it, so the loop comes to them too.
-        for (let position = 0; open.size > 0 && position < rows.get_n_items(); position++) {
+        for (let position = 0; (open.size > 0 || (selected !== null && place === Gtk.INVALID_LIST_POSITION)) && position < rows.get_n_items(); position++) {
             const row = rows.get_item(position);
             if (open.delete(row.item.node))
                 row.expanded = true;
+            if (row.item.node === selected)
+                place = position;
         }
-        this.#view.model = Gtk.NoSelection.new(rows);
+        this.#selection.model = rows;
+        if (selected !== null)
+            this.#selection.selected = place;
     }
 };
 

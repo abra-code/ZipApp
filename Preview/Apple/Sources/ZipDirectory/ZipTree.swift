@@ -18,6 +18,8 @@ public final class ZipNode {
     public fileprivate(set) var isEncrypted = false
     /// A name that would lead out of the folder that the archive is unpacked into.
     public let isSuspicious: Bool
+    /// An entry spells its path in another way ("a//b"), so `path` is not in the archive, or is another item's.
+    fileprivate var isSpelledOtherwise = false
     /// The name in the archive, where it is not the one that shows.
     private let stored: String?
     private weak var parent: ZipNode?
@@ -36,9 +38,10 @@ public final class ZipNode {
         self.isSuspicious = isSuspicious
     }
 
-    /// The names from the top of the archive to this one, with slashes between them. Nil when one of them is suspicious, and
-    /// for the archive itself. An archive can spell a path in other ways ("a//b"), so this one need not be in it as it is.
+    /// The names from the top of the archive to this one, with slashes between them. Nil when one of them is suspicious, when
+    /// the archive spells it otherwise, and for the archive itself.
     public var path: String? {
+        guard !isSpelledOtherwise else { return nil }
         var names: [String] = []
         var node = self
         while let parent = node.parent {
@@ -80,9 +83,13 @@ public struct ZipTree {
                 isIncomplete = true
                 break
             }
+            let spelled = Self.spelledNames(entry.name, path)
             var above = [root]
             for name in entry.kind == .folder ? path[...] : path.dropLast() {
                 above.append(folder(name, in: above.last!, isFirst: above.count == 1, &known))
+                if above.count - 1 > spelled {
+                    above.last!.isSpelledOtherwise = true
+                }
             }
             if entry.kind == .folder {
                 let own = above.last!
@@ -91,6 +98,7 @@ public struct ZipTree {
             }
             let node = ZipNode(entry.kind == .link ? .link : .file, path.last!, in: above.last!,
                                isSuspicious: Self.isSuspicious(path.last!, isFirst: path.count == 1))
+            node.isSpelledOtherwise = path.count > spelled
             node.size = entry.size
             node.compressedSize = entry.compressedSize
             node.date = entry.date
@@ -122,6 +130,16 @@ public struct ZipTree {
             path += rest.startIndex == end ? [] : [String(rest[..<end])]
         }
         return path.isEmpty ? ["(no name)"] : path
+    }
+
+    /// How many of the names at the start of `path` are in the entry's name with just one separator between them.
+    private static func spelledNames(_ name: String, _ path: [String]) -> Int {
+        var rest = name.utf8[...]
+        for (index, part) in path.enumerated() {
+            guard rest.starts(with: part.utf8) else { return index }
+            rest = rest.dropFirst(part.utf8.count + 1)
+        }
+        return path.count
     }
 
     private mutating func folder(_ name: String, in parent: ZipNode, isFirst: Bool, _ known: inout [Place: ZipNode]) -> ZipNode {

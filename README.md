@@ -19,11 +19,11 @@ On Linux the item is in the file manager's context menu, when the Command Engine
 
 ### Previews in Finder and GNOME Files
 
-Space on a zip archive shows its files and folders, without opening Zip. On macOS this is a part of Zip.app, and you can select a file or folder there and click Extract... to get only that one. For GNOME Files it is a small package of its own, `zip-preview-<version>-linux.tar.gz`, that works without Zip. See [`Preview/README.md`](Preview/README.md).
+Space on a zip archive shows its files and folders, without opening Zip. You can select a file or folder there and click Extract... to get only that one. It is a part of Zip.app: open Zip once, and on Linux let it be on the desktop's app list. See [`Preview/README.md`](Preview/README.md).
 
 ### Linux
 
-The same bundle source builds on Linux: run `./update_zip.sh`, which builds the `archive` helper, then build Zip.app with AppletBuilder for Linux, which also lists the libraries the helper needs for the applet's installer. An applet built on one system does not run on the other: copy the folder and build it there.
+The same bundle source builds on Linux: run `./update_zip.sh`, which builds the `archive` helper and copies the preview for GNOME Files into the bundle, then build Zip.app with AppletBuilder for Linux, which also lists the libraries the helper needs for the applet's installer. An applet built on one system does not run on the other: copy the folder and build it there.
 
 - **Packages:** the helper needs libarchive (`libarchive13t64` on Debian and Ubuntu, `libarchive` on Fedora), which most desktops have. `file` is optional: it names the kind of the selected entry, and previewing images depends on it. Zip.app declares both in its Info.plist, so `Zip.app/Contents/Linux/install-applet.sh --install-packages` installs what is missing. Zip requires Command Workshop 6.1, the first version that reads this list.
 - **Preview** of a file in Zip's window: there is no QuickLook. Images (PNG, JPEG, GIF, BMP, TIFF) and the first 64 KB of text files are shown in the window; other files, and images of more than 64 megapixels, have no preview.
@@ -96,7 +96,7 @@ Zip is a Command Workshop (formerly OMC) 6 applet. The Command Engine handles th
 
 ## Building and Signing
 
-`./update_zip.sh` is the whole build: it builds the `archive` helper (see [`archive/README.md`](archive/README.md)), embeds it in `Contents/Helpers/`, on macOS builds the Quick Look preview into `Contents/PlugIns/`, re-signs the bundle, and verifies the embedded binary still answers to every verb and flag the scripts emit.
+`./update_zip.sh` is the whole build: it builds the `archive` helper (see [`archive/README.md`](archive/README.md)), embeds it in `Contents/Helpers/`, on macOS builds the Quick Look preview into `Contents/PlugIns/` (on Linux it copies the preview for GNOME Files there), re-signs the bundle, and verifies the embedded binary still answers to every verb and flag the scripts emit.
 
 ```bash
 ./update_zip.sh                                            # ad-hoc (local use)

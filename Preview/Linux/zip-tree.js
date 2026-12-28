@@ -14,15 +14,37 @@ const LARGEST_SIZE = (1n << 64n) - 1n;
 /// is in it. `date` is as in an entry, and null for a folder that has no entry of its own. `isSuspicious`: a name that would
 /// lead out of the folder that the archive is unpacked into. `children`: null but for a folder, in the order of the archive.
 class ZipNode {
-    constructor(kind, name, isSuspicious = false) {
+    /// The name in the archive, where it is not the one that shows.
+    #stored;
+    #parent;
+
+    constructor(kind, name, parent, isSuspicious = false) {
         this.kind = kind;
         this.name = visible(name);
+        this.#stored = this.name === name ? null : name;
+        this.#parent = parent;
         this.isSuspicious = isSuspicious;
         this.size = 0n;
         this.compressedSize = 0n;
         this.date = null;
         this.isEncrypted = false;
+        /// An entry spells its path in another way ("a//b"), so the one below is not in the archive, or is another item's.
+        this.isSpelledOtherwise = false;
         this.children = kind === 'folder' ? [] : null;
+    }
+
+    /// The names from the top of the archive to this one, with slashes between them. Null when one of them is suspicious, when
+    /// the archive spells it otherwise, and for the archive itself.
+    get path() {
+        if (this.isSpelledOtherwise)
+            return null;
+        const names = [];
+        for (let node = this; node.#parent !== null; node = node.#parent) {
+            if (node.isSuspicious)
+                return null;
+            names.push(node.#stored ?? node.name);
+        }
+        return names.length > 0 ? names.reverse().join('/') : null;
     }
 
     add(node) {
@@ -35,7 +57,7 @@ class ZipNode {
 /// and `encryptedFiles` count. `isIncomplete`: the folders end early, as an archive of 64 MB can name millions of them.
 /// `pause` is that of readDirectory.
 export async function makeTree(entries, {pause = async () => {}} = {}) {
-    const root = new ZipNode('folder', '');
+    const root = new ZipNode('folder', '', null);
     /// For each folder, its parent and the folders in it by name.
     const known = new Map([[root, {parent: null, inside: new Map()}]]);
     const tree = {root, files: 0, folders: 0, encryptedFiles: 0, isIncomplete: false};
@@ -46,7 +68,7 @@ export async function makeTree(entries, {pause = async () => {}} = {}) {
         const key = name.normalize('NFC');
         let node = inside.get(key);
         if (node === undefined) {
-            node = new ZipNode('folder', name, isSuspicious(name, parent === root));
+            node = new ZipNode('folder', name, parent, isSuspicious(name, parent === root));
             inside.set(key, node);
             known.set(node, {parent, inside: new Map()});
             parent.children.push(node);
@@ -66,13 +88,19 @@ export async function makeTree(entries, {pause = async () => {}} = {}) {
             tree.isIncomplete = true;
             break;
         }
+        const spelled = spelledNames(entry.name, path);
         const last = entry.kind === 'folder' ? null : path.pop();
-        const parent = path.reduce((above, name) => folder(name, above), root);
+        const parent = path.reduce((above, name, index) => {
+            const node = folder(name, above);
+            node.isSpelledOtherwise ||= index >= spelled;
+            return node;
+        }, root);
         if (last === null) {
             parent.date ??= entry.date;
             continue;
         }
-        const node = new ZipNode(entry.kind, last, isSuspicious(last, parent === root));
+        const node = new ZipNode(entry.kind, last, parent, isSuspicious(last, parent === root));
+        node.isSpelledOtherwise = path.length >= spelled;
         node.size = entry.size;
         node.compressedSize = entry.compressedSize;
         node.date = entry.date;
@@ -116,6 +144,17 @@ function pathOf({name, separator}) {
         start = end;
     }
     return path.length > 0 ? path : ['(no name)'];
+}
+
+/// How many of the names at the start of `path` are in the entry's name with just one separator between them.
+function spelledNames(name, path) {
+    let start = 0;
+    for (const [index, part] of path.entries()) {
+        if (!name.startsWith(part, start))
+            return index;
+        start += part.length + 1;
+    }
+    return path.length;
 }
 
 /// What macOS puts into an archive for its own use, and takes out again when it unpacks it. It is in no folder here and in
