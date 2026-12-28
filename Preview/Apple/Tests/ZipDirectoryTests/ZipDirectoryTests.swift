@@ -232,6 +232,13 @@ private func archive(_ names: some Collection<String>, count stated: UInt16? = n
     #expect(suspicious.contains("evil\u{202e}gpj.exe"))
 }
 
+@Test func anItemWhosePathTheArchiveSpellsOtherwiseHasNone() throws {
+    func paths(_ node: ZipNode) -> [String?] { node.children.flatMap { [$0.path] + paths($0) } }
+    let names = ["a//b", "a/b", "a/c//d/e", "a/c/f", "a/c//g", "h//", "", "(no name)", "i\u{301}/j"]
+    let tree = ZipTree(try ZipDirectory(ZipSource(archive(names)), languages: ["en"]).entries)
+    #expect(paths(tree.root) == ["a", nil, "a/b", "a/c", nil, nil, "a/c/f", nil, "h", nil, "(no name)", "i\u{301}", "i\u{301}/j"])
+}
+
 @Test func aRequestSaysWhichItem() {
     func query(_ url: URL?) -> [URLQueryItem]? { url.flatMap { URLComponents(url: $0, resolvingAgainstBaseURL: false)?.queryItems } }
     let open = query(ZipRequest.url(archive: "/tmp/a b&c.zip"))
