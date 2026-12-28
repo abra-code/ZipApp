@@ -1,9 +1,8 @@
 // Preview/Linux/sushi-gtk4/zip-preview.js
 //
 // The files in a zip archive, in Sushi 51 and later, which draws with GTK 4; ../sushi-gtk3 has the viewer for Sushi up to
-// 50. Sushi loads every module in ~/.local/share/sushi/plugins-1 and takes its Klass for its contentTypes; install.sh puts
-// this one there, and the modules that both use in ~/.local/share/zip-preview. Sushi's plugins/Plugins.md describes what
-// Renderer offers.
+// 50. Sushi loads every module in ~/.local/share/sushi/plugins-1 and takes its Klass for its contentTypes;
+// ../loaders/plugins-1 is the one there, and loads this. Sushi's plugins/Plugins.md describes what Renderer offers.
 
 import Adw from 'gi://Adw';
 import Gdk from 'gi://Gdk';
@@ -16,7 +15,7 @@ import {Renderer} from 'resource://org/gnome/NautilusPreviewer/plugin-api-1.js';
 
 import {
     COLUMNS, findZip, firstOpen, iconOf, marksOf, moreText, readArchive, rowsOf, shownError, summaryOf, textsOf,
-} from '../../zip-preview/zip-list.js';
+} from '../zip-list.js';
 
 // Rows that fit in Sushi's window.
 const FITTING_ROWS = 16;

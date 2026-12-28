@@ -1,6 +1,6 @@
 #!/bin/bash
 # Checks Zip itself, installed by install-applet.sh: its own Python runs, and its archive helper makes an
-# encrypted zip and reads it back with this system's libarchive.
+# encrypted zip and reads it back with this system's libarchive. The preview for GNOME Files is in it.
 #
 # Usage: check-zip.sh
 
@@ -9,6 +9,13 @@ helper="$app/Contents/Helpers/archive"
 
 # The engine's module is loaded as the handlers do
 PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$app/Contents/Library/Packages" "$app/Contents/Library/Python/bin/python3" -c 'import omc' || exit 1
+
+for file in zip-list.js sushi-gtk3/zip-preview.js sushi-gtk4/zip-preview.js loaders/viewers/zip-preview.js loaders/plugins-1/zip-preview.js; do
+    if [ ! -f "$app/Contents/PlugIns/ZipPreview/$file" ]; then
+        echo "::error::Zip.app has no $file of the preview for GNOME Files"
+        exit 1
+    fi
+done
 
 work="$(/usr/bin/mktemp -d)" || exit 1
 printf 'zip check\n' > "$work/a.txt"

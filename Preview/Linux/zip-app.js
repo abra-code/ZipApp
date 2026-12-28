@@ -8,8 +8,8 @@ import {finished} from './zip-file.js';
 import {requestFor} from './zip-request.js';
 
 const ENTRY = 'com.abracode.zip.desktop';
-/// In the folder of Zip.app, where its entry in the app list starts it. A Zip without it is older than these requests, and
-/// would do nothing without a word.
+/// In the folder of Zip.app, where its entry in the app list starts it. Sushi may still run when Zip.app was deleted, or
+/// replaced by an older one that does not know these requests.
 const COMMAND = 'Contents/Resources/Scripts/Zip.from.preview.py';
 /// The second click of a double click asks for nothing.
 const PAUSE_IN_MICROSECONDS = 500_000;

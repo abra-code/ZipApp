@@ -1,11 +1,11 @@
 # Release: Zip's Linux archives, Zip-<version>-linux-<arch>.tar.gz with their .sha256, for x86_64 and
-# aarch64, each made and tested on a machine of that architecture, and the zip preview for GNOME Files,
-# zip-preview-<version>-linux.tar.gz, which is the same for both.
+# aarch64, each made and tested on a machine of that architecture.
 #
 #   build   on each architecture, in a Debian 13 container: downloads the released Linux AppletBuilder of
 #           COMMAND_WORKSHOP_VERSION for that architecture, checks it against the checksum pinned
 #           below, installs it with its install.sh (which installs the command-engine and Swift
-#           runtime packages), compiles the archive helper into Zip.app and tries it (update_zip.sh),
+#           runtime packages), compiles the archive helper into Zip.app and tries it, and copies the
+#           preview for GNOME Files into it (update_zip.sh),
 #           and runs AppletBuilder's make-applet-linux-release.sh on Zip.app: a build (which copies
 #           AppletBuilder's engine and Python into Zip), Zip's tests (Tests/), and the archive, whose
 #           install.sh downloads the packages from the same Command Workshop release. Runs as a user,
@@ -16,8 +16,7 @@
 #           registered, its install-applet.sh --check finds every library and the registration,
 #           its plister (a program of the archive's) reads its Info.plist, its own Python runs, and its
 #           archive helper makes an encrypted zip and reads it back with the system's libarchive.
-#   preview the preview (Preview/Linux) on Debian 13: its tests, the package, and the package's
-#           install.sh, once in and once out.
+#   preview the tests of the preview for GNOME Files (Preview/Linux) on Debian 13.
 #   attach  with "attach": uploads the archives and their .sha256 files to the GitHub release of the
 #           tag, which must exist; files of the same name are replaced.
 #
@@ -140,10 +139,10 @@ jobs:
       - name: Install AppletBuilder
         env:
           ARCH: ${{ matrix.arch }}
-        run: /bin/bash workflow/.github/scripts/install-appletbuilder.sh ZipApp Zip.app Tests archive update_zip.sh
+        run: /bin/bash workflow/.github/scripts/install-appletbuilder.sh ZipApp Zip.app Tests archive Preview update_zip.sh
 
       # Compiles archive for this architecture, puts it into Zip.app/Contents/Helpers, and has it
-      # create, list, read, extract, encrypt, add and delete
+      # create, list, read, extract, encrypt, add and delete. Copies the preview for GNOME Files, too
       - name: Compile the archive helper
         run: /bin/bash workflow/.github/scripts/run-as-builder.sh ./ZipApp/update_zip.sh
 
@@ -210,7 +209,7 @@ jobs:
         run: /bin/bash workflow/.github/scripts/check-zip.sh
 
   preview:
-    name: Zip preview for GNOME Files
+    name: Test the preview for GNOME Files
     needs: prepare
     runs-on: ubuntu-24.04
     container: debian:13
@@ -236,18 +235,8 @@ jobs:
       - name: Install the tools
         run: /bin/bash workflow/.github/scripts/install-packages.sh gjs nodejs
 
-      - name: Test, pack, install and remove
-        env:
-          VERSION: ${{ needs.prepare.outputs.version }}
+      - name: Test
         run: /bin/bash workflow/.github/scripts/check-preview.sh ZipApp
-
-      # The name is one that "attach" collects
-      - name: Keep the package
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: zip-${{ needs.prepare.outputs.version }}-linux-preview
-          path: ${{ runner.temp }}/dist
-          if-no-files-found: error
 
   attach:
     name: Attach to the release

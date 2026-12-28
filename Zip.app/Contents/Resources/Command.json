@@ -45,6 +45,12 @@
     },
     {
       "NAME": "Zip",
+      "COMMAND_ID": "app.will.launch",
+      "ACTIVATION_MODE": "act_always",
+      "EXECUTION_MODE": "exe_script_file"
+    },
+    {
+      "NAME": "Zip",
       "COMMAND_ID": "Zip.window.close",
       "EXECUTION_MODE": "exe_script_file",
       "WAIT_FOR_TASK_COMPLETION": true

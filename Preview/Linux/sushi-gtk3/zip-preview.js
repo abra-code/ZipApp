@@ -2,14 +2,13 @@
 //
 // The files in a zip archive, in Sushi up to 50, the Space bar preview of GNOME Files; ../sushi-gtk4 has the viewer for
 // Sushi 51 and later. Sushi loads every script in ~/.local/share/sushi/viewers and takes its Klass for its mimeTypes;
-// install.sh puts this one there, and the modules that both use in ~/.local/share/zip-preview. It is written as Sushi's own
-// viewers were then: GTK 3 and gjs' older imports.
+// ../loaders/viewers is the one there, and loads this. It is written as Sushi's own viewers were then: GTK 3 and gjs' older
+// imports.
 
 const {Gio, GLib, GObject, Gtk, Pango} = imports.gi;
 
 const Renderer = imports.ui.renderer;
 
-const MODULES = GLib.filename_to_uri(GLib.build_filenamev([GLib.get_user_data_dir(), 'zip-preview']), null);
 // Rows that fit in Sushi's window.
 const FITTING_ROWS = 16;
 const WIDTHS = {size: 90, compressedSize: 100, date: 180};
@@ -62,7 +61,7 @@ var Klass = GObject.registerClass({
 
     async _show(file) {
         // Not when Sushi starts: it loads all viewers then, whatever it is to show.
-        this._list = await import(`${MODULES}/zip-list.js`);
+        this._list = await import('../zip-list.js');
         const archive = await this._list.readArchive(file, this._cancellable);
         // What Zip can do. With it a click on a row selects it. Without, there is nothing to select it for, and a click opens a
         // folder.
