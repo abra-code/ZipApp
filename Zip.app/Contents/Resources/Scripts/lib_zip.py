@@ -861,6 +861,7 @@ def extract_for_preview(entry, pw):
 # - A small file can hold a picture that needs gigabytes, so its size is read.
 # - A web page or an SVG drawing is shown as it is. Its scripts run, but QuickLook
 #   gives it no network and no file outside its folder, which has nothing else here.
+# - An RTF file is no text: QuickLook offers what the desktop has for it.
 # - Text is shown in any encoding, and only the start of a long one.
 PREVIEW_IMAGE_EXTENSIONS = {
     "image/png": ("png",), "image/jpeg": ("jpg", "jpeg"), "image/gif": ("gif",),
@@ -872,6 +873,7 @@ PREVIEW_FORMATTED_NAMES = (".md", ".markdown", ".mdown", ".mkd", ".mkdn", ".mdwn
                            ".csv", ".tsv", ".tab")
 PREVIEW_FORMATTED_BYTES = 1024 * 1024
 PREVIEW_PAGE_NAMES = (".html", ".htm", ".xhtml", ".svg")
+PREVIEW_RTF_TYPES = ("text/rtf", "application/rtf")
 # Shown as text or not at all: what is no image of the types above though its
 # name says so
 PREVIEW_TEXT_ONLY_NAMES = (".png", ".jpg", ".jpeg", ".gif", ".bmp", ".tif", ".tiff")
@@ -1001,6 +1003,13 @@ def _linux_preview(path, mime):
     if os.path.splitext(name)[1] in PREVIEW_PAGE_NAMES and not cut:
         # A page names its own encoding
         return _read_only(path), ""
+    if mime in PREVIEW_RTF_TYPES:
+        # Its text is only the source of the document. Old Word files can be RTF by
+        # content, and QuickLook goes by the name.
+        if cut:
+            return "", "This file is too large to preview."
+        named = os.path.splitext(name)[1] == ".rtf"
+        return _read_only(path if named else _renamed(path, ".rtf")), ""
     # Markdown and tables are shown whole or as plain text
     formatted = name.endswith(PREVIEW_FORMATTED_NAMES) and size < PREVIEW_FORMATTED_BYTES
     limit = PREVIEW_FORMATTED_BYTES if formatted else PREVIEW_TEXT_BYTES

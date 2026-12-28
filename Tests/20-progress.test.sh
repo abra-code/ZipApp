@@ -252,6 +252,12 @@ check "a drawing too"                   "a.svg 400 b'<svg/>'"         "$(ready a
 check "not a name with no stem"         ".html.txt 400 b'<p>'"        "$(ready .html text/html "b'<p>'")"
 check "nor a part of a large page"      "a.html.txt 400 b'<p>'" \
     "$(zip_eval '[_linux_preview.__globals__.update(PREVIEW_FILE_BYTES=4), open(ARGV[0], "wb").write(b"<p>xx"), (lambda r: " ".join([os.path.basename(r[0]), oct(os.stat(r[0]).st_mode)[-3:], repr(open(r[0], "rb").read()[:3])]))(_linux_preview(ARGV[0], "text/html"))][2]' "$OMCTEST_WORK/a.html")"
+check "RTF is no text"                  "a.RTF 400 b'{\\\\rtf1 x}'"   "$(ready a.RTF text/rtf "b'{\\\\rtf1 x}'")"
+check "nor by another name"             "a.doc.rtf 400 b'{\\\\rtf1}'" "$(ready a.doc text/rtf "b'{\\\\rtf1}'")"
+check "nor with no stem"                ".rtf.rtf 400 b'{\\\\rtf1}'"  "$(ready .rtf text/rtf "b'{\\\\rtf1}'")"
+check "but text of that name is"        "a.rtf.txt 400 b'hi'"         "$(ready a.rtf text/plain "b'hi'")"
+check "a large one is not shown"        "This file is too large to preview." \
+    "$(zip_eval '[_linux_preview.__globals__.update(PREVIEW_FILE_BYTES=2), open(ARGV[0], "wb").write(b"{}"), _linux_preview(ARGV[0], "text/rtf")[1]][2]' "$OMCTEST_WORK/large.rtf")"
 check "an image only by its content"    "No preview"                  "$(ready a.tif application/octet-stream "b'\0'")"
 check "text that calls itself one"      "a.png.txt 400 b'hi'"         "$(ready a.png text/plain "b'hi'")"
 check "a PDF"                           "a.pdf 400 b'%PDF-1.4'"       "$(ready a.pdf application/pdf "b'%PDF-1.4'")"
