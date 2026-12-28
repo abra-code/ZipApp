@@ -246,11 +246,12 @@ check "text without an extension"       "README.txt 400 b'hello'"     "$(ready R
 check "Markdown stays Markdown"         "a.md 400 b'# T'"             "$(ready a.md text/plain "b'# T'")"
 check "a table in an older encoding"    "a.CSV 400 b'a,caf\xc3\xa9'" "$(ready a.CSV text/csv "b'a,caf\xe9'")"
 check "a long one is plain text"        "a.csv.txt 400"               "$(ready a.csv text/csv "b'a,b\n' * PREVIEW_FORMATTED_BYTES" | /usr/bin/cut -d' ' -f1,2)"
-check "a page is its source"            "a.html.txt 400 b'<script>'"  "$(ready a.html text/html "b'<script>'")"
-check "whatever its type and name"      "A.XHTML.txt 400 b'<script>'" "$(ready A.XHTML application/x-any "b'<script>'")"
-check "or not shown at all"             "No preview"                  "$(ready a.htm application/octet-stream "b'<script>\0'")"
-check "nor with no name before it"      "No preview"                  "$(ready .html application/octet-stream "b'<script>\0'")"
-check "a drawing is its source"         "a.svg.txt 400 b'<svg/>'"     "$(ready a.svg image/svg+xml "b'<svg/>'")"
+check "a page stays a page"             "a.html 400 b'<p>\xe9'"      "$(ready a.html text/html "b'<p>\xe9'")"
+check "whatever its type and name"      "A.XHTML 400 b'\x00'"        "$(ready A.XHTML application/x-any "b'\0'")"
+check "a drawing too"                   "a.svg 400 b'<svg/>'"         "$(ready a.svg image/svg+xml "b'<svg/>'")"
+check "not a name with no stem"         ".html.txt 400 b'<p>'"        "$(ready .html text/html "b'<p>'")"
+check "nor a part of a large page"      "a.html.txt 400 b'<p>'" \
+    "$(zip_eval '[_linux_preview.__globals__.update(PREVIEW_FILE_BYTES=4), open(ARGV[0], "wb").write(b"<p>xx"), (lambda r: " ".join([os.path.basename(r[0]), oct(os.stat(r[0]).st_mode)[-3:], repr(open(r[0], "rb").read()[:3])]))(_linux_preview(ARGV[0], "text/html"))][2]' "$OMCTEST_WORK/a.html")"
 check "an image only by its content"    "No preview"                  "$(ready a.tif application/octet-stream "b'\0'")"
 check "text that calls itself one"      "a.png.txt 400 b'hi'"         "$(ready a.png text/plain "b'hi'")"
 check "a PDF"                           "a.pdf 400 b'%PDF-1.4'"       "$(ready a.pdf application/pdf "b'%PDF-1.4'")"
@@ -291,6 +292,19 @@ if [ "$IS_LINUX" = "yes" ]; then
     ui_reset
     zip_eval 'describe_and_preview("small.tif", "0", "0")' > /dev/null
     check "nor a row no longer selected" "" "$(previewed_file)"
+    # A page has the files of its folder, so the folder has nothing else
+    page_zip="$OMCTEST_WORK/page.zip"
+    /bin/mkdir -p "$OMCTEST_WORK/site"
+    printf '<p>' > "$OMCTEST_WORK/site/page.html"
+    printf 'p{}' > "$OMCTEST_WORK/site/style.css"
+    (cd "$OMCTEST_WORK/site" && /usr/bin/python3 -m zipfile -c "$page_zip" page.html style.css)
+    reset_document
+    omc_object "$page_zip"
+    omc_run Zip.main
+    select_entry style.css
+    select_entry page.html
+    check "a page is alone in its folder" "page.html" \
+        "$(/bin/ls -A "$(/usr/bin/dirname "$(previewed_file)")" 2>&1)"
 fi
 
 section "a working folder that another user made is refused"

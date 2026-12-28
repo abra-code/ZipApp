@@ -859,8 +859,8 @@ def extract_for_preview(entry, pw):
 # process of its own. On Linux ActionUI does, inside the applet and by the file's
 # name, so the file is checked first, and what it is decides its name:
 # - A small file can hold a picture that needs gigabytes, so its size is read.
-# - A web page or an SVG drawing is shown as its source: as a page, its scripts
-#   would run as soon as its row is selected, and they can reach the network.
+# - A web page or an SVG drawing is shown as it is. Its scripts run, but QuickLook
+#   gives it no network and no file outside its folder, which has nothing else here.
 # - Text is shown in any encoding, and only the start of a long one.
 PREVIEW_IMAGE_EXTENSIONS = {
     "image/png": ("png",), "image/jpeg": ("jpg", "jpeg"), "image/gif": ("gif",),
@@ -871,10 +871,10 @@ PREVIEW_TEXT_BYTES = 64 * 1024
 PREVIEW_FORMATTED_NAMES = (".md", ".markdown", ".mdown", ".mkd", ".mkdn", ".mdwn",
                            ".csv", ".tsv", ".tab")
 PREVIEW_FORMATTED_BYTES = 1024 * 1024
-# Shown as text or not at all: pages, and what is no image of the types above
-# though its name says so
-PREVIEW_TEXT_ONLY_NAMES = (".html", ".htm", ".xhtml", ".svg", ".png", ".jpg", ".jpeg",
-                           ".gif", ".bmp", ".tif", ".tiff")
+PREVIEW_PAGE_NAMES = (".html", ".htm", ".xhtml", ".svg")
+# Shown as text or not at all: what is no image of the types above though its
+# name says so
+PREVIEW_TEXT_ONLY_NAMES = (".png", ".jpg", ".jpeg", ".gif", ".bmp", ".tif", ".tiff")
 # The other images that QuickLook decodes. GTK goes by the content, so one of
 # these can be a TIFF that file(1) calls something else, or that it did not see
 # as it is not installed. The limit above is not checked then.
@@ -995,6 +995,11 @@ def _linux_preview(path, mime):
         extensions = PREVIEW_IMAGE_EXTENSIONS[mime]
         if os.path.splitext(name)[1][1:] not in extensions:
             path = _renamed(path, "." + extensions[0])
+        return _read_only(path), ""
+    # By the extension, which for QuickLook as for splitext a name such as ".html"
+    # does not have: QuickLook would show that one as text, if at all
+    if os.path.splitext(name)[1] in PREVIEW_PAGE_NAMES and not cut:
+        # A page names its own encoding
         return _read_only(path), ""
     # Markdown and tables are shown whole or as plain text
     formatted = name.endswith(PREVIEW_FORMATTED_NAMES) and size < PREVIEW_FORMATTED_BYTES

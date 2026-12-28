@@ -79,7 +79,7 @@
 				<string>webkitgtk6.0</string>
 			</dict>
 			<key>reason</key>
-			<string>Shows previews of PDF files</string>
+			<string>Shows previews of PDF files and web pages</string>
 		</dict>
 		<dict>
 			<key>optional</key>
