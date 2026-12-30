@@ -64,7 +64,7 @@ env:
 jobs:
   prepare:
     name: Read the ref
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-latest
     timeout-minutes: 5
     defaults:
       run:
@@ -107,9 +107,9 @@ jobs:
       matrix:
         include:
           - arch: x86_64
-            runner: ubuntu-24.04
+            runner: ubuntu-latest
           - arch: aarch64
-            runner: ubuntu-24.04-arm
+            runner: ubuntu-26.04-arm
     runs-on: ${{ matrix.runner }}
     container: debian:13
     timeout-minutes: 45
@@ -166,9 +166,9 @@ jobs:
         system: ['debian:13', 'ubuntu:26.04', 'fedora:45']
         include:
           - arch: x86_64
-            runner: ubuntu-24.04
+            runner: ubuntu-latest
           - arch: aarch64
-            runner: ubuntu-24.04-arm
+            runner: ubuntu-26.04-arm
     runs-on: ${{ matrix.runner }}
     container: ${{ matrix.system }}
     timeout-minutes: 20
@@ -206,7 +206,7 @@ jobs:
   preview:
     name: Test the preview for GNOME Files
     needs: prepare
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-latest
     container: debian:13
     timeout-minutes: 10
     defaults:
@@ -237,7 +237,7 @@ jobs:
     name: Attach to the release
     if: ${{ inputs.attach != 'none' }}
     needs: [prepare, build, check, preview]
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-latest
     timeout-minutes: 10
     defaults:
       run:
