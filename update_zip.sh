@@ -23,7 +23,7 @@
 # Nothing else needs embedding: archive links the OS copy of libarchive rather
 # than bundling one, so Helpers holds the single binary and no license texts.
 #
-# The .app bundle is auto-detected from this script's directory.
+# The .app bundle is auto-detected from this script's directory, or named with --app=PATH.
 
 set -uo pipefail
 
@@ -33,6 +33,7 @@ SIGNING_IDENTITY="-"
 DO_BUILD="yes"
 DO_CODESIGN="yes"
 CONFIG="release"
+APP_OVERRIDE=""
 
 SCRIPT_DIR="$(cd "$(/usr/bin/dirname "$0")" >/dev/null 2>&1 && pwd)"
 ARCHIVE_DIR="$SCRIPT_DIR/archive"
@@ -43,11 +44,14 @@ while [ $# -gt 0 ]; do
     case "$1" in
         --debug) CONFIG="debug" ;;
         --skip-build) DO_BUILD="no" ;;
+        --app=*) APP_OVERRIDE="${1#*=}"
+            [ -n "$APP_OVERRIDE" ] || { echo "--app= needs a path to Zip.app"; exit 1; } ;;
         --identity=*) SIGNING_IDENTITY="${1#*=}" ;;
         --no-codesign) DO_CODESIGN="no" ;;
         --help)
-            echo "Usage: $0 [--debug] [--skip-build] [--identity=CERT] [--no-codesign]"
+            echo "Usage: $0 [--app=PATH] [--debug] [--skip-build] [--identity=CERT] [--no-codesign]"
             echo
+            echo "  --app=PATH       the Zip.app to update (default: the one beside this script)"
             echo "  --debug          embed a debug build (native arch, -O0 -g, unstripped)"
             echo "                   instead of the universal release build"
             echo "  --skip-build     reuse the already-embedded archive binary and preview"
@@ -61,10 +65,16 @@ done
 
 fail() { echo "${RED}$*${RESET}" >&2; exit 1; }
 
-# Auto-detect the single .app bundle beside this script.
+# The bundle named with --app, else the single .app bundle beside this script.
 APP_BUNDLE=""
-for _c in "$SCRIPT_DIR"/*.app; do [ -d "$_c" ] && { APP_BUNDLE="$_c"; break; }; done
-[ -n "$APP_BUNDLE" ] || fail "No .app bundle found in $SCRIPT_DIR"
+if [ -n "$APP_OVERRIDE" ]; then
+    [ -f "$APP_OVERRIDE/Contents/Info.plist" ] || fail "$APP_OVERRIDE is not an app bundle (no Contents/Info.plist)"
+    APP_BUNDLE="$(CDPATH= cd -P -- "$APP_OVERRIDE" && pwd)"
+    [ -n "$APP_BUNDLE" ] || fail "Could not resolve $APP_OVERRIDE"
+else
+    for _c in "$SCRIPT_DIR"/*.app; do [ -d "$_c" ] && { APP_BUNDLE="$_c"; break; }; done
+    [ -n "$APP_BUNDLE" ] || fail "No .app bundle found in $SCRIPT_DIR"
+fi
 HELPERS_DIR="$APP_BUNDLE/Contents/Helpers"
 PREVIEW_DIR="$SCRIPT_DIR/Preview/Apple"
 PREVIEW="$APP_BUNDLE/Contents/PlugIns/ZipPreview.appex"

@@ -100,7 +100,6 @@ Zip is a Command Workshop (formerly OMC) 6 applet. The Command Engine handles th
 
 ```bash
 ./update_zip.sh                                            # ad-hoc (local use)
-./update_zip.sh --identity="Developer ID Application: ..."  # for distribution
 ./update_zip.sh --debug                                    # embed a debug helper (do not ship)
 ./update_zip.sh --skip-build                               # re-sign only, reusing the embedded helper and preview
 ```
@@ -109,10 +108,23 @@ After changing scripts or UI JSON without touching the helper, `--skip-build` is
 
 ```bash
 ./codesign_applet.sh Zip.app -                                    # ad-hoc (local use)
-./codesign_applet.sh Zip.app "Developer ID Application: ..."       # for distribution
 ```
 
-Developer ID signing enables the hardened runtime and a timestamp; for distribution the app should then be notarized with `xcrun notarytool`.
+### Making a macOS Release
+
+```bash
+Distribution/make-mac-release.sh          # both architectures
+Distribution/make-mac-release.sh --help   # all options
+```
+
+The script builds `<version>/arm64/Zip.app` and `<version>/x86_64/Zip.app` in `../../Development-Distributions/ZipApp-Distributions`, signed with the Developer ID in the keychain and tested, ready to notarize. The development bundle is not changed. The engine and Python come from AppletBuilder, and the `archive` helper and the Quick Look preview are built from this repository. It stops when something the release is made from is not committed.
+
+`Zip.thinning-plan.json` lists the Python modules a release leaves out. Write it again and commit it when Zip imports something new, or when AppletBuilder has a new Python version, such as 3.16; the release script stops when the plan is for another version, or removes something Zip needs:
+
+```bash
+appletbuilder build Zip.app --update-python
+appletbuilder thin-python plan Zip.app
+```
 
 ---
 
